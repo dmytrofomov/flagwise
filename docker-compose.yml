@@ -1,0 +1,117 @@
+x-service: &service
+  restart: on-failure
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: forum
+      RABBITMQ_DEFAULT_PASS: forum-local-dev
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:18
+    # Docker's default 10 s can cut a busy checkpoint short; recovery would then replay the WAL.
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_USER: forum
+      POSTGRES_PASSWORD: forum-local-dev
+      # Read by docker/postgres/init-databases.sh on first start only.
+      ACCOUNTS_DB_PASSWORD: forum-local-dev
+      POSTS_DB_PASSWORD: forum-local-dev
+      REPORTS_DB_PASSWORD: forum-local-dev
+      MODERATION_DB_PASSWORD: forum-local-dev
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # Over TCP: during first-start initialisation the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  accounts:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: Accounts
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: forum-local-dev
+    ports:
+      - "127.0.0.1:5101:8080"
+
+  posts:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: Posts
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: forum-local-dev
+    ports:
+      - "127.0.0.1:5102:8080"
+
+  reports:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: Reports
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: forum-local-dev
+      Reporting__BlockThreshold: "5"
+      Reporting__RequireModeration: "true"
+    ports:
+      - "127.0.0.1:5103:8080"
+
+  moderation:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: Moderation
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: forum-local-dev
+      Moderation__Model__BaseUrl: ${MODERATION_BASE_URL:-}
+      Moderation__Model__Model: ${MODERATION_MODEL:-}
+      Moderation__Model__ApiKey: ${MODERATION_API_KEY:-}
+      Moderation__Model__TimeoutSeconds: ${MODERATION_TIMEOUT_SECONDS:-15}
+    ports:
+      - "127.0.0.1:5104:8080"
+
+# One PostgreSQL server, one database per service; the volume keeps them across restarts.
+# "docker compose down -v" removes it.
+volumes:
+  postgres-data:

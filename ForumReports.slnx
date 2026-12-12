@@ -1,0 +1,28 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/BuildingBlocks/BuildingBlocks.csproj" />
+  </Folder>
+  <Folder Name="/src/Services/" />
+  <Folder Name="/src/Services/Accounts/">
+    <Project Path="src/Services/Accounts/Accounts.Api/Accounts.Api.csproj" />
+    <Project Path="src/Services/Accounts/Accounts.Core/Accounts.Core.csproj" />
+  </Folder>
+  <Folder Name="/src/Services/Moderation/">
+    <Project Path="src/Services/Moderation/Moderation.Api/Moderation.Api.csproj" />
+    <Project Path="src/Services/Moderation/Moderation.Core/Moderation.Core.csproj" />
+  </Folder>
+  <Folder Name="/src/Services/Posts/">
+    <Project Path="src/Services/Posts/Posts.Api/Posts.Api.csproj" />
+    <Project Path="src/Services/Posts/Posts.Core/Posts.Core.csproj" />
+  </Folder>
+  <Folder Name="/src/Services/Reports/">
+    <Project Path="src/Services/Reports/Reports.Api/Reports.Api.csproj" />
+    <Project Path="src/Services/Reports/Reports.Core/Reports.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ForumReports.Tests/ForumReports.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Schema/Schema.csproj" />
+  </Folder>
+</Solution>

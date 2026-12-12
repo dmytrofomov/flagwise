@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+    <ProjectReference Include="../../src/Services/Accounts/Accounts.Api/Accounts.Api.csproj" />
+    <ProjectReference Include="../../src/Services/Posts/Posts.Api/Posts.Api.csproj" />
+    <ProjectReference Include="../../src/Services/Reports/Reports.Api/Reports.Api.csproj" />
+    <ProjectReference Include="../../src/Services/Moderation/Moderation.Api/Moderation.Api.csproj" />
+  </ItemGroup>
+</Project>

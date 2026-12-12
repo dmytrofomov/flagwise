@@ -1,0 +1,97 @@
+using BuildingBlocks.Contracts;
+using Microsoft.EntityFrameworkCore;
+using Reports.Api;
+
+namespace ForumReports.Tests;
+
+/// <summary>Simulate missing outcomes after delivery retries are exhausted.</summary>
+public class ReconcilerTests
+{
+    private static readonly DateTime LongAgo = DateTime.UtcNow.AddMinutes(-10);
+
+    [Fact]
+    public async Task Report_left_pending_by_a_lost_request_is_assessed_after_reconciliation()
+    {
+        await using var forum = new ForumSystem(requireModeration: true);
+        var author = await forum.CreateUserAsync();
+        var post = await forum.CreatePostAsync(author, ModerationTests.Flood);
+        await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
+        // The report exists, but its ReportSubmitted never reached Moderation.
+        await AddPendingReportAsync(forum, Guid.NewGuid(), author, post, LongAgo);
+
+        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+
+        await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(author)).DistinctReporters == 1);
+        Assert.Equal(ReportStatus.Valid, (await forum.GetReportSummaryAsync(author)).Reports.Single().Status);
+        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow));
+    }
+
+    [Fact]
+    public async Task Report_whose_verdict_was_lost_gets_the_same_verdict_again()
+    {
+        await using var forum = new ForumSystem(requireModeration: true);
+        var author = await forum.CreateUserAsync();
+        var post = await forum.CreatePostAsync(author, ModerationTests.Flood);
+        await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
+        var reportId = Guid.NewGuid();
+        var reporter = Guid.NewGuid();
+        // Moderation assesses the report, but Reports does not have it yet, so the verdict is lost.
+        var submitted = new ReportSubmitted(reportId, reporter, author, post, "spam", RequireModeration: true);
+        await forum.DeliverAsync(submitted);
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Any()));
+        await forum.WaitUntilQuietAsync();
+        await AddPendingReportAsync(forum, reportId, author, post, LongAgo, reporter);
+
+        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+
+        await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(author)).DistinctReporters == 1);
+        Assert.Equal(1, await forum.WithModerationDbAsync(db => db.Assessments.CountAsync()));
+    }
+
+    [Fact]
+    public async Task Fresh_pending_report_is_left_alone()
+    {
+        await using var forum = new ForumSystem(requireModeration: true);
+        var author = await forum.CreateUserAsync();
+        await AddPendingReportAsync(forum, Guid.NewGuid(), author, Guid.NewGuid(), DateTime.UtcNow);
+
+        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Empty(forum.Published<ReportSubmitted>());
+    }
+
+    [Fact]
+    public async Task Lost_threshold_event_is_announced_again_until_the_account_is_blocked()
+    {
+        await using var forum = new ForumSystem();
+        var user = await forum.CreateUserAsync();
+        // Five valid reports were counted, but the single threshold event never reached Accounts.
+        await forum.WithReportsDbAsync(async db =>
+        {
+            db.ReportedUserCounters.Add(new ReportedUserCounter { UserId = user, DistinctReporters = 5, ThresholdAnnouncedAtUtc = LongAgo });
+            return await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+
+        await forum.WaitUntilBlockedEverywhereAsync(user);
+        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow.AddMinutes(10)));
+        Assert.Single(forum.Published<UserBlocked>());
+    }
+
+    private static Task<int> AddPendingReportAsync(
+        ForumSystem forum, Guid reportId, Guid reportedUser, Guid post, DateTime createdAtUtc, Guid? reporter = null) =>
+        forum.WithReportsDbAsync(async db =>
+        {
+            db.Reports.Add(new Report
+            {
+                Id = reportId,
+                ReporterId = reporter ?? Guid.NewGuid(),
+                ReportedUserId = reportedUser,
+                PostId = post,
+                Reason = "spam",
+                Status = ReportStatus.Pending,
+                CreatedAtUtc = createdAtUtc,
+            });
+            return await db.SaveChangesAsync();
+        });
+}

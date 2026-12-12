@@ -1,0 +1,290 @@
+using System.Diagnostics;
+using Accounts.Api;
+using BuildingBlocks.Contracts;
+using BuildingBlocks.Messaging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using RabbitMQ.Client;
+using Reports.Api;
+using Wolverine;
+using Wolverine.EntityFrameworkCore;
+using Wolverine.Runtime;
+
+namespace ForumReports.BrokerTests;
+
+// Every instance has its own queue prefix, service databases and Wolverine stores.
+public sealed class BrokerTests : IAsyncLifetime
+{
+    private readonly RabbitMqOptions _options = BrokerTestSettings.Create();
+    private readonly string _accounts = TestPostgres.NewDatabase("broker_accounts");
+    private readonly string _reports = TestPostgres.NewDatabase("broker_reports");
+    private readonly List<IHost> _hosts = [];
+    private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(45));
+    private CancellationToken Ct => _deadline.Token;
+    private IConnection _connection = null!;
+    private IChannel _channel = null!;
+    private string Queue(string service) => ForumTopology.Queue(service, _options.QueuePrefix);
+
+    public async Task InitializeAsync()
+    {
+        var factory = new ConnectionFactory();
+        _options.Configure(factory);
+        _connection = await factory.CreateConnectionAsync(Ct);
+        _channel = await _connection.CreateChannelAsync(cancellationToken: Ct);
+    }
+
+    private async Task<IHost> StartAsync<T>(string service, string connection, params Type[] handlers)
+        where T : DbContext
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.Configuration["RabbitMq:Host"] = _options.Host;
+        builder.Configuration["RabbitMq:Port"] = _options.Port.ToString();
+        builder.Configuration["RabbitMq:User"] = _options.User;
+        builder.Configuration["RabbitMq:Password"] = _options.Password;
+        builder.Configuration["RabbitMq:QueuePrefix"] = _options.QueuePrefix;
+        builder.Services.AddSingleton(new Probe());
+        builder.Services.AddMessaging<T>(builder.Configuration, connection, service, handlers);
+        builder.Services.ConfigureWolverine(opts =>
+        {
+            opts.Durability.Mode = DurabilityMode.Solo;
+            opts.Durability.OrphanedMessageSweepPollingTime = TimeSpan.FromMilliseconds(250);
+        });
+        var host = builder.Build();
+        _hosts.Add(host);
+        await using var scope = host.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<T>().Database.MigrateAsync(Ct);
+        await host.StartAsync(Ct);
+        return host;
+    }
+
+    private Task<IHost> AccountsAsync() =>
+        StartAsync<AccountsDbContext>("accounts", _accounts, typeof(BlockUserOnThresholdReached));
+
+    private Task<IHost> ReportsAsync() =>
+        StartAsync<ReportsDbContext>("reports", _reports, typeof(RememberBlockedUser), typeof(RememberUser));
+
+    private async Task ThresholdAsync(IHost reports, Guid id)
+    {
+        await using var scope = reports.Services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ReportsDbContext>>();
+        await outbox.PublishAsync(new UserReportThresholdReached(id, 5));
+        await outbox.SaveChangesAndFlushMessagesAsync(Ct);
+    }
+
+    private static IWolverineRuntime Runtime(IHost host) => host.Services.GetRequiredService<IWolverineRuntime>();
+
+    [Fact]
+    public async Task Publisher_provisions_both_durable_subscriptions_before_consumers_start()
+    {
+        var accounts = await AccountsAsync();
+        await using var scope = accounts.Services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<AccountsDbContext>>();
+        var id = Guid.NewGuid();
+        await outbox.PublishAsync(new UserCreated(id));
+        await outbox.SaveChangesAndFlushMessagesAsync(Ct);
+
+        foreach (var target in new[] { "posts", "reports" })
+            await EventuallyAsync(async () => await _channel.MessageCountAsync(Queue(target), Ct) == 1);
+
+        var reports = await ReportsAsync();
+        await using var reader = reports.Services.CreateAsyncScope();
+        var db = reader.ServiceProvider.GetRequiredService<ReportsDbContext>();
+        await EventuallyAsync(() => db.KnownUsers.AnyAsync(u => u.UserId == id, Ct));
+        var copy = await _channel.BasicGetAsync(Queue("posts"), true, Ct);
+        Assert.NotNull(copy);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(new UserCreated(id)),
+            System.Text.Encoding.UTF8.GetString(copy.Body.Span));
+    }
+
+    [Fact]
+    public async Task Inbox_deduplicates_a_redelivered_envelope()
+    {
+        var reports = await ReportsAsync();
+        await ThresholdAsync(reports, Guid.NewGuid());
+        var queue = Queue("accounts");
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(queue, Ct) == 1);
+        var original = await _channel.BasicGetAsync(queue, false, Ct);
+        Assert.NotNull(original);
+        await _channel.BasicNackAsync(original.DeliveryTag, false, true, Ct);
+        await _channel.BasicPublishAsync("", queue, true, new BasicProperties(original.BasicProperties),
+            original.Body, Ct);
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(queue, Ct) == 2);
+
+        var accounts = await StartAsync<AccountsDbContext>("accounts", _accounts, typeof(CountingHandler));
+        var probe = accounts.Services.GetRequiredService<Probe>();
+        await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled == 1
+            && await _channel.MessageCountAsync(queue, Ct) == 0);
+        await StopAsync(accounts);
+        Assert.Equal(1, probe.Attempts);
+    }
+
+    public static class CountingHandler
+    {
+        public static void Handle(UserReportThresholdReached message, Probe probe) =>
+            Interlocked.Increment(ref probe.Attempts);
+    }
+
+    [Fact]
+    public async Task Repeated_thresholds_in_distinct_envelopes_block_and_publish_once()
+    {
+        var received = new TaskCompletionSource<ActivityTraceId>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is "Flagwise" or "Wolverine",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (activity.OperationName == "account.block") received.TrySetResult(activity.TraceId);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var accounts = await AccountsAsync();
+        var reports = await ReportsAsync();
+        var id = Guid.NewGuid();
+        await using var scope = accounts.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AccountsDbContext>();
+        db.Users.Add(new() { Id = id, UserName = "author" });
+        await db.SaveChangesAsync(Ct);
+        using var trace = new Activity("test.threshold").Start();
+        await ThresholdAsync(reports, id);
+        await ThresholdAsync(reports, id);
+        Assert.Equal(trace.TraceId, await received.Task.WaitAsync(Ct));
+        await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled >= 2);
+        Assert.True(await db.Users.AnyAsync(u => u.Id == id && u.IsBlocked, Ct));
+        await using var reader = reports.Services.CreateAsyncScope();
+        var projection = reader.ServiceProvider.GetRequiredService<ReportsDbContext>();
+        await EventuallyAsync(() => projection.BlockedUsers.AnyAsync(b => b.UserId == id, Ct));
+        Assert.Equal(1u, await _channel.MessageCountAsync(Queue("posts"), Ct));
+    }
+
+    [Fact]
+    public async Task Rollback_discards_the_conditional_write_and_outgoing_envelopes()
+    {
+        var accounts = await AccountsAsync();
+        await using var scope = accounts.Services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<AccountsDbContext>>();
+        var db = outbox.DbContext;
+        var id = Guid.NewGuid();
+        db.Users.Add(new() { Id = id, UserName = "author" });
+        await db.SaveChangesAsync(Ct);
+        await using var tx = await db.Database.BeginTransactionAsync(Ct);
+        Assert.Equal(1, await db.Users.Where(u => !u.IsBlocked).ExecuteUpdateAsync(
+            set => set.SetProperty(u => u.IsBlocked, true), Ct));
+        await outbox.PublishAsync(new UserBlocked(id, DateTime.UtcNow));
+        await db.SaveChangesAsync(Ct);
+        await tx.RollbackAsync(Ct);
+        Assert.False(await db.Users.AnyAsync(u => u.IsBlocked, Ct));
+        Assert.Empty(await Runtime(accounts).Storage.Admin.AllOutgoingAsync());
+        Assert.Equal(0u, await _channel.MessageCountAsync(Queue("posts"), Ct));
+    }
+
+    [Fact]
+    public async Task Broker_rejection_keeps_the_outgoing_envelope_until_confirmed()
+    {
+        var host = await AccountsAsync();
+        var queue = Queue("posts");
+        // Only this test's unconsumed queue is constrained.
+        await _channel.QueueDeleteAsync(queue, cancellationToken: Ct);
+        await _channel.QueueDeclareAsync(queue, true, false, false, new Dictionary<string, object?>
+        {
+            ["x-max-length"] = 1,
+            ["x-overflow"] = "reject-publish"
+        }, cancellationToken: Ct);
+        await using var fill = await _connection.CreateChannelAsync(new CreateChannelOptions(true, true), Ct);
+        await fill.BasicPublishAsync("", queue, true, new BasicProperties { Persistent = true }, "full"u8.ToArray(), Ct);
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<AccountsDbContext>>();
+        var id = Guid.NewGuid();
+        await outbox.PublishAsync(new UserCreated(id));
+        await outbox.SaveChangesAndFlushMessagesAsync(Ct);
+        var storage = Runtime(host).Storage.Admin;
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(Queue("reports"), Ct) == 1
+            && (await storage.FetchCountsAsync()).Outgoing == 1);
+        Assert.NotNull(await _channel.BasicGetAsync(queue, true, Ct));
+        await EventuallyAsync(async () => (await storage.FetchCountsAsync()).Outgoing == 0);
+        var delivered = await _channel.BasicGetAsync(queue, true, Ct);
+        Assert.NotNull(delivered);
+        Assert.Contains(id.ToString(), System.Text.Encoding.UTF8.GetString(delivered.Body.Span));
+    }
+
+    [Fact]
+    public async Task Restart_recovers_a_committed_outbox_before_flush()
+    {
+        var accounts = await AccountsAsync();
+        await using (var scope = accounts.Services.CreateAsyncScope())
+        {
+            var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<AccountsDbContext>>();
+            await using var tx = await outbox.DbContext.Database.BeginTransactionAsync(Ct);
+            await outbox.PublishAsync(new UserCreated(Guid.NewGuid()));
+            await outbox.DbContext.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+            Assert.Equal(2, (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Outgoing);
+        }
+        await StopAsync(accounts);
+        var restarted = await AccountsAsync();
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(Queue("posts"), Ct) == 1);
+        await EventuallyAsync(async () => (await Runtime(restarted).Storage.Admin.FetchCountsAsync()).Outgoing == 0);
+        Assert.Equal(1u, await _channel.MessageCountAsync(Queue("reports"), Ct));
+    }
+
+    public sealed class Probe
+    {
+        public int Attempts;
+        public bool Permanent;
+    }
+
+    public static class FailingHandler
+    {
+        public static void Handle(UserReportThresholdReached message, Probe probe)
+        {
+            if (Interlocked.Increment(ref probe.Attempts) < 3 || probe.Permanent)
+                throw new InvalidOperationException("Injected failure");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failure_is_retried_then_handled_or_durably_dead_lettered(bool permanent)
+    {
+        var accounts = await StartAsync<AccountsDbContext>("accounts", _accounts, typeof(FailingHandler));
+        var probe = accounts.Services.GetRequiredService<Probe>();
+        probe.Permanent = permanent;
+        await ThresholdAsync(await ReportsAsync(), Guid.NewGuid());
+        await EventuallyAsync(async () =>
+        {
+            var counts = await Runtime(accounts).Storage.Admin.FetchCountsAsync();
+            return permanent ? counts.DeadLetter == 1 : counts.Handled == 1;
+        });
+        Assert.Equal(3, probe.Attempts);
+        Assert.Equal(permanent ? 1 : 0, (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).DeadLetter);
+    }
+
+    private async Task EventuallyAsync(Func<Task<bool>> condition)
+    {
+        while (!await condition()) await Task.Delay(100, Ct);
+    }
+
+    private async Task StopAsync(IHost host)
+    {
+        await host.StopAsync();
+        host.Dispose();
+        _hosts.Remove(host);
+    }
+
+    public async Task DisposeAsync()
+    {
+        foreach (var host in _hosts.ToArray()) await StopAsync(host);
+        foreach (var name in ForumTopology.Subscriptions.Keys)
+            await _channel.QueueDeleteAsync(Queue(name), ifUnused: false, ifEmpty: false);
+        await _channel.DisposeAsync();
+        await _connection.DisposeAsync();
+        await TestPostgres.DropAsync(_accounts);
+        await TestPostgres.DropAsync(_reports);
+        _deadline.Dispose();
+    }
+}

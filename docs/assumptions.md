@@ -1,0 +1,28 @@
+# Reporting policy
+
+These rules describe the running system. [Moderation rules](forum-rules.md) define what counts as a violation. [System design](system-design.md) explains how the services enforce the policy.
+
+## Submission
+
+| Rule | Behavior |
+| --- | --- |
+| A1 | A report contains `postId` and `reason`. Reports derives the author from its local post projection. |
+| A2–A3 | One report per reporter and author, across all posts. A duplicate returns `409` and the existing report ID. Rejection still reserves the pair. |
+| A4–A6 | A trimmed reason must contain 1–500 characters by default. Self-reports return `400`. Reports cannot be edited or withdrawn. |
+| A7 | Compose enables `Reporting:RequireModeration`. Reports start as `pending`. Only a transition to `valid` counts. A `rejected` report contributes zero. With moderation disabled, the default outside Compose, submission counts immediately. |
+| A8 | Unknown callers get `401`, unknown posts get `404`. A new account or post may take a moment to propagate. The support summary requires `X-Role: Support` or returns `403`. It lists up to 200 reports in creation order. The counter covers all valid reports. |
+| A9 | A trimmed post must contain 1–5,000 characters. |
+
+## Blocking
+
+- **B1.** The default `Reporting:BlockThreshold` is five distinct valid reporters. Only the increment that reaches the threshold triggers the initial request.
+- **B2–B4.** A blocked user cannot post or report (`403`). Reads and existing posts remain available. Blocks are permanent. There is no appeal or unblock endpoint.
+- **B5–B6.** Other users can still report a blocked author. Earlier votes still count if the reporter is later blocked.
+- **B7.** Blocking is eventually consistent. A `201` confirms submission. Writes can still succeed until each service receives `UserBlocked`.
+
+## Operating assumptions
+
+- **P1–P2, P6.** The four APIs trust `X-User-Id` and the support role header. There is no gateway. Use private ports and synthetic data.
+- **P3–P4.** Each service owns a PostgreSQL 18 database and login. EF applies migrations at startup. Unique constraints, conditional writes and atomic increments protect against races under READ COMMITTED. Store timestamps in UTC.
+- **P5, P7–P8.** [Wolverine](decisions/0003-ef-core-and-sql.md) delivers through durable inboxes, transactional outboxes and RabbitMQ quorum queues. Three failed handler attempts send the message to PostgreSQL dead-letter storage. Every 15 seconds Reports re-announces pending reports and unanswered thresholds older than one minute. Business operations remain idempotent across different message IDs.
+- **P9–P10.** Offline moderation covers structural rules only. Two worker loops assess posts outside transactions. Registration and completion lock the same post. Only the current unexpired lease may commit. The cache key includes the post, rules version and configuration fingerprint. Replays use the original binding. [Drain jobs](operations.md#inference-and-recovery) before switching configurations.

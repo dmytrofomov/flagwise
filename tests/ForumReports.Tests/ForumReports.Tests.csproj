@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Compile Include="../ForumReports.BrokerTests/BrokerTestSettings.cs" Link="BrokerTestSettings.cs" />
+    <Compile Include="../ForumReports.BrokerTests/TestPostgres.cs" Link="TestPostgres.cs" />
+    <None Include="../../evals/moderation-v1.json" Link="moderation-v1.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docker-compose.yml" Link="docker-compose.yml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../.github/workflows/ci.yml" Link="ci.yml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Services\Accounts\Accounts.Api\Accounts.Api.csproj" />
+    <ProjectReference Include="..\..\src\Services\Posts\Posts.Api\Posts.Api.csproj" />
+    <ProjectReference Include="..\..\src\Services\Reports\Reports.Api\Reports.Api.csproj" />
+    <ProjectReference Include="..\..\src\Services\Moderation\Moderation.Api\Moderation.Api.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,15 @@
+# Only files needed for restore and publish enter the build context.
+**
+!global.json
+!Directory.Build.props
+!Directory.Packages.props
+!nuget.config
+!src/
+!src/**/
+!src/**/*.cs
+!src/**/*.csproj
+!src/**/packages.lock.json
+!src/**/appsettings.json
+!src/**/appsettings.Development.json
+**/bin/
+**/obj/

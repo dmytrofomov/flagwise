@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+project_id        = "your-gcp-project-id"
+github_repository = "your-github-owner/your-repo"
+# region          = "europe-central2"
+# deploy_branch   = "main"

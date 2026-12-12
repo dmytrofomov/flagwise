@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # The service suite uses isolated PostgreSQL databases and Wolverine local queues.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: forum
+          POSTGRES_PASSWORD: forum-local-dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U forum -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      # CI=true turns on RestoreLockedMode (Directory.Build.props): a changed graph fails here.
+      - run: dotnet restore ForumReports.slnx
+      - name: Fail on known vulnerable packages, including transitive ones
+        shell: bash
+        run: |
+          dotnet list ForumReports.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          ! grep -q "has the following vulnerable packages" vulnerable.txt
+      - run: dotnet build ForumReports.slnx --configuration Release --no-restore
+      - run: dotnet test ForumReports.slnx --configuration Release --no-build
+
+  broker-test:
+    needs: test
+    runs-on: ubuntu-latest
+    services:
+      rabbitmq:
+        image: rabbitmq:4-management
+        env:
+          RABBITMQ_DEFAULT_USER: forum
+          RABBITMQ_DEFAULT_PASS: forum-local-dev
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: forum
+          POSTGRES_PASSWORD: forum-local-dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U forum -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      RabbitMq__Host: 127.0.0.1
+      RabbitMq__User: forum
+      RabbitMq__Password: forum-local-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - run: dotnet test tests/ForumReports.BrokerTests --configuration Release
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.x
+      - run: terraform fmt -check -recursive terraform
+      - name: Validate both configurations without touching Google Cloud
+        run: |
+          for dir in terraform/bootstrap terraform/app; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done

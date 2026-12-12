@@ -1,0 +1,112 @@
+# Rendered by Terraform into the VM start-up script. Mirrors the root docker-compose.yml, except:
+# images come from Artifact Registry, data lives on the persistent disk at /mnt/data, passwords
+# come from Secret Manager (.env), and neither RabbitMQ nor PostgreSQL is reachable from outside the VM.
+# $${NAME} is filled from /opt/forum-reports/.env when compose runs.
+
+x-service: &service
+  restart: unless-stopped
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq # RabbitMQ names its data directory after the host; keep it stable.
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: forum
+      RABBITMQ_DEFAULT_PASS: $${RABBITMQ_PASSWORD}
+    volumes:
+      - /mnt/data/rabbitmq:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:18
+    # Docker's default 10 s can cut a busy checkpoint short; recovery would then replay the WAL.
+    stop_grace_period: 60s
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forum
+      POSTGRES_PASSWORD: $${POSTGRES_DB_PASSWORD}
+      # Read by init-databases.sh on first start only.
+      ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
+      POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
+      REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
+      MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
+    volumes:
+      - /mnt/data/postgres:/var/lib/postgresql
+      - /opt/forum-reports/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP: during first-start initialisation the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  accounts:
+    <<: *service
+    image: ${registry}/accounts:${image_tag}
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
+      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: $${RABBITMQ_PASSWORD}
+    ports:
+      - "5101:8080"
+
+  posts:
+    <<: *service
+    image: ${registry}/posts:${image_tag}
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
+      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: $${RABBITMQ_PASSWORD}
+    ports:
+      - "5102:8080"
+
+  reports:
+    <<: *service
+    image: ${registry}/reports:${image_tag}
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
+      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: $${RABBITMQ_PASSWORD}
+      Reporting__BlockThreshold: "5"
+      Reporting__RequireModeration: "true"
+    ports:
+      - "5103:8080"
+
+  moderation:
+    <<: *service
+    image: ${registry}/moderation:${image_tag}
+    environment:
+      ConnectionStrings__Db: Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
+      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      RabbitMq__Host: rabbitmq
+      RabbitMq__User: forum
+      RabbitMq__Password: $${RABBITMQ_PASSWORD}
+      Moderation__Model__BaseUrl: "${moderation_base_url}"
+      Moderation__Model__Model: "${moderation_model}"
+      Moderation__Model__ApiKey: $${MODERATION_API_KEY}
+      Moderation__Model__TimeoutSeconds: "${moderation_timeout_seconds}"
+    ports:
+      - "5104:8080"

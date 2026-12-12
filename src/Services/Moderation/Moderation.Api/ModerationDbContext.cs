@@ -1,0 +1,76 @@
+using BuildingBlocks.Contracts;
+using Microsoft.EntityFrameworkCore;
+
+namespace Moderation.Api;
+
+public sealed class ModerationPost
+{
+    public Guid PostId { get; set; }
+    public Guid AuthorId { get; set; }
+    public string? Content { get; set; }
+}
+
+/// <summary>One verdict per post and versioned assessment configuration.</summary>
+public sealed class CachedAssessment
+{
+    public Guid PostId { get; set; }
+    public required string ConfigurationId { get; set; }
+    public required string RulesVersion { get; set; }
+    public required string Verdict { get; set; }
+    public string? RuleId { get; set; }
+    public required string Explanation { get; set; }
+    public required string Assessor { get; set; }
+
+    public ReportAssessed ForReport(Guid reportId, Guid authorId) =>
+        new(reportId, authorId, Verdict, RuleId, Explanation, Assessor, RulesVersion);
+}
+
+/// <summary>Each report keeps its original post and assessment configuration.</summary>
+public sealed class AssessedReport
+{
+    public Guid ReportId { get; set; }
+    public required Guid PostId { get; init; }
+    public required string ConfigurationId { get; init; }
+    public string? TraceParent { get; set; }
+}
+
+public sealed class AssessmentJob
+{
+    public Guid PostId { get; set; }
+    public required string ConfigurationId { get; set; }
+    public DateTime AvailableAtUtc { get; set; }
+    public Guid? LeaseToken { get; set; }
+    public int Attempts { get; set; }
+}
+
+public sealed partial class ModerationDbContext(DbContextOptions<ModerationDbContext> options) : DbContext(options)
+{
+    public DbSet<AssessmentJob> Jobs => Set<AssessmentJob>();
+    public DbSet<ModerationPost> Posts => Set<ModerationPost>();
+    public DbSet<CachedAssessment> Assessments => Set<CachedAssessment>();
+    public DbSet<AssessedReport> Reports => Set<AssessedReport>();
+
+    internal Task<int> RememberPostAsync(Guid postId, Guid authorId, string? content, CancellationToken ct) =>
+        Database.ExecuteSqlAsync($"""
+            INSERT INTO "Posts" ("PostId", "AuthorId", "Content") VALUES ({postId}, {authorId}, {content})
+            ON CONFLICT ("PostId") DO NOTHING
+            """, ct);
+
+    // Registration and completion acquire this same lock before reading any waiting reports.
+    internal async Task<ModerationPost> LockPostAsync(Guid id, CancellationToken ct)
+    {
+        var post = (await Posts.FromSql($"""SELECT * FROM "Posts" WHERE "PostId" = {id} FOR UPDATE""")
+            .ToListAsync(ct)).SingleOrDefault();
+        return post?.Content is null ? throw new InvalidOperationException("Post projection is unavailable") : post;
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ModerationPost>().HasKey(p => p.PostId);
+        modelBuilder.Entity<CachedAssessment>().HasKey(a => new { a.PostId, a.RulesVersion, a.ConfigurationId });
+        modelBuilder.Entity<AssessmentJob>().HasKey(j => new { j.PostId, j.ConfigurationId });
+        modelBuilder.Entity<AssessmentJob>().HasIndex(j => new { j.ConfigurationId, j.AvailableAtUtc });
+        modelBuilder.Entity<AssessedReport>().HasIndex(r => new { r.PostId, r.ConfigurationId });
+        modelBuilder.Entity<AssessedReport>().HasKey(r => r.ReportId);
+    }
+}

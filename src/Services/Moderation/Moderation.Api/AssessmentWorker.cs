@@ -1,0 +1,111 @@
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
+using BuildingBlocks.Messaging;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Wolverine.EntityFrameworkCore;
+
+namespace Moderation.Api;
+
+/// <summary>Two independent loops bound provider concurrency per instance.</summary>
+internal sealed class AssessmentWorker(
+    IServiceScopeFactory scopes, AssessmentConfiguration configuration, IOptions<ModelOptions> options,
+    ILogger<AssessmentWorker> logger) : BackgroundService
+{
+    private static readonly Counter<long> Failures = ForumTelemetry.Meter.CreateCounter<long>("moderation.failures");
+    private static readonly Counter<long> Retries = ForumTelemetry.Meter.CreateCounter<long>("moderation.retries");
+    private static readonly Histogram<double> Duration = ForumTelemetry.Meter.CreateHistogram<double>("moderation.duration", "s");
+    private readonly TimeSpan _lease = TimeSpan.FromSeconds(Math.Max(60, options.Value.TimeoutSeconds + 30));
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(RunAsync(stoppingToken), RunAsync(stoppingToken));
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<ModerationDbContext>();
+                var job = await db.ClaimAsync(configuration.Id, _lease, ct);
+                if (job is not null)
+                {
+                    var assessor = scope.ServiceProvider.GetRequiredService<IPostAssessor>();
+                    var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ModerationDbContext>>();
+                    await ProcessAsync(outbox, job, assessor, ct);
+                    continue;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Storage failures leave the lease reclaimable. Never log provider text.
+                logger.LogWarning("Assessment worker failed ({Kind})", ex.GetType().Name);
+            }
+            await Task.Delay(250, ct);
+        }
+    }
+
+    private async Task ProcessAsync(IDbContextOutbox<ModerationDbContext> outbox, AssessmentJob job, IPostAssessor assessor, CancellationToken ct)
+    {
+        var db = outbox.DbContext;
+        if (job.Attempts > 1) Retries.Add(1);
+        var content = await db.Posts.Where(p => p.PostId == job.PostId).Select(p => p.Content).SingleAsync(ct);
+        var parent = await db.Reports.Where(r => r.PostId == job.PostId && r.ConfigurationId == job.ConfigurationId)
+            .OrderBy(r => r.ReportId).Select(r => r.TraceParent).FirstAsync(ct);
+        using var activity = ForumTelemetry.Source.StartActivity("moderation.assess", ActivityKind.Internal,
+            ForumTelemetry.Parent(parent));
+
+        // No open database transaction or row lock during provider I/O.
+        var start = Stopwatch.GetTimestamp();
+        Assessment answer;
+        try
+        {
+            answer = await assessor.AssessAsync(content!, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Failures.Add(1);
+            activity?.SetStatus(ActivityStatusCode.Error);
+            logger.LogWarning("Assessment attempt {Attempt} failed ({Kind})", job.Attempts, ex.GetType().Name);
+            var delay = TimeSpan.FromSeconds(Math.Min(60, 1 << Math.Min(job.Attempts, 6)));
+            if (await db.ScheduleRetryAsync(job, delay, ct) == 0)
+                activity?.SetTag("moderation.lease_lost", true);
+            return;
+        }
+        finally
+        {
+            Duration.Record(Stopwatch.GetElapsedTime(start).TotalSeconds);
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var post = await db.LockPostAsync(job.PostId, ct);
+        var owned = await db.DeleteOwnedJobAsync(job, ct);
+        if (owned == 0)
+        {
+            activity?.SetTag("moderation.lease_lost", true);
+            return;
+        }
+
+        var verdict = new CachedAssessment
+        {
+            PostId = job.PostId, ConfigurationId = job.ConfigurationId, RulesVersion = ForumRules.Version,
+            Verdict = answer.Verdict, RuleId = answer.RuleId, Explanation = answer.Explanation, Assessor = answer.Assessor,
+        };
+        db.Assessments.Add(verdict);
+        var waiting = await db.Reports.AsNoTracking()
+            .Where(r => r.PostId == job.PostId && r.ConfigurationId == job.ConfigurationId)
+            .ToListAsync(ct);
+        foreach (var report in waiting)
+        {
+            using var reply = ForumTelemetry.Source.StartActivity("moderation.reply", ActivityKind.Producer,
+                ForumTelemetry.Parent(report.TraceParent));
+            await outbox.PublishAsync(verdict.ForReport(report.ReportId, post.AuthorId));
+        }
+        await outbox.SaveChangesAndFlushMessagesAsync(ct);
+    }
+}

@@ -1,0 +1,81 @@
+name: Deploy to Google Cloud
+
+# Setup instructions are in terraform/README.md.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-gcp
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # keyless login through Workload Identity Federation
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+  TF_VAR_region: ${{ vars.GCP_REGION }}
+  TF_VAR_zone: ${{ vars.GCP_ZONE }}
+  TF_VAR_allowed_source_ranges: ${{ vars.GCP_ALLOWED_SOURCE_RANGES || '[]' }}
+  TF_VAR_moderation_base_url: ${{ vars.MODERATION_BASE_URL }}
+  TF_VAR_moderation_model: ${{ vars.MODERATION_MODEL }}
+  TF_VAR_image_tag: ${{ github.sha }}
+  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/forum-reports
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.x
+          terraform_wrapper: false
+
+      - name: Terraform init
+        run: terraform -chdir=terraform/app init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      # The registry is part of the app config, so make sure it exists before pushing to it.
+      - name: Create the image registry if missing
+        run: terraform -chdir=terraform/app apply -input=false -auto-approve -target=google_artifact_registry_repository.images
+
+      - name: Build and push images
+        run: |
+          gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+          for service in Accounts Posts Reports Moderation; do
+            image="$REGISTRY/${service,,}:$TF_VAR_image_tag"
+            docker build --build-arg SERVICE="$service" -t "$image" .
+            docker push "$image"
+          done
+
+      - name: Terraform apply
+        run: terraform -chdir=terraform/app apply -input=false -auto-approve
+
+      - name: Roll out on the VM
+        run: |
+          vm="$(terraform -chdir=terraform/app output -raw vm_name)"
+          gcloud compute ssh "$vm" --zone "${{ vars.GCP_ZONE }}" --tunnel-through-iap --quiet \
+            --strict-host-key-checking=no \
+            --command 'sudo google_metadata_script_runner startup'
+
+      - name: Smoke test
+        run: |
+          vm="$(terraform -chdir=terraform/app output -raw vm_name)"
+          gcloud compute ssh "$vm" --zone "${{ vars.GCP_ZONE }}" --tunnel-through-iap --quiet \
+            --strict-host-key-checking=no \
+            --command 'for port in 5101 5102 5103 5104; do
+                         for attempt in $(seq 30); do curl -sf "localhost:$port/health" && break; sleep 2; done
+                         curl -sf "localhost:$port/health" >/dev/null || { echo "port $port not healthy"; exit 1; }
+                       done; echo; echo "all four services healthy"'

@@ -1,0 +1,34 @@
+# System design
+
+Flagwise runs four independent .NET services. Each [service directory](../src/Services) pairs a `*.Core` library for policy with a `*.Api` host for HTTP, persistence and messaging. Services exchange [six events](../src/BuildingBlocks/Contracts/Events.cs) through Wolverine and RabbitMQ. Each owns a PostgreSQL database and login.
+
+| Service | Owns | Local copies |
+| --- | --- | --- |
+| [Accounts](../src/Services/Accounts) | Users and permanent blocks | None |
+| [Posts](../src/Services/Posts) | Posts | Known users and blocked authors |
+| [Reports](../src/Services/Reports) | Reports, distinct counts and threshold announcements | Known users, post authors and blocked users |
+| [Moderation](../src/Services/Moderation) | Rules, report bindings, jobs and cached decisions | Post text and author IDs |
+
+## Where consistency matters
+
+1. **Submission.** [ReportService](../src/Services/Reports/Reports.Core/ReportService.cs) derives the author from the post. A unique index on reporter and author resolves concurrent submissions. A rejected report still reserves the pair.
+2. **Assessment.** [Registration](../src/Services/Moderation/Moderation.Api/EventHandlers.cs) locks the post briefly to coordinate with completion. A cache miss creates one job per post and configuration. The [worker](../src/Services/Moderation/Moderation.Api/AssessmentWorker.cs) calls the assessor outside the transaction. Only the current lease owner can commit a result and replies.
+3. **Counting.** [ApplyAssessment](../src/Services/Reports/Reports.Api/Features/ApplyAssessment/ApplyAssessment.cs) changes only a pending report. A valid transition increments the [counter](../src/Services/Reports/Reports.Api/ReportCounting.cs) in the same transaction. Only the increment that reaches the threshold emits the initial block request.
+4. **Blocking.** [Accounts](../src/Services/Accounts/Accounts.Api/BlockUserOnThresholdReached.cs) changes an unblocked user once and publishes `UserBlocked`. Posts and Reports enforce the block when their projections update.
+
+## Failure and recovery
+
+| Failure | Recovery | Evidence |
+| --- | --- | --- |
+| Producer stops after commit | Wolverine recovers stored envelopes | [Broker tests](../tests/ForumReports.BrokerTests/BrokerTests.cs) |
+| The same event arrives twice | Inbox deduplication and conditional database writes | [Idempotency tests](../tests/ForumReports.Tests/IdempotencyTests.cs) |
+| Provider fails or a worker stops | Backoff and expiring leases allow another attempt | [Job tests](../tests/ForumReports.Tests/AssessmentJobTests.cs) |
+| A report stays pending or a threshold goes unanswered | Reports re-announces stale work | [Reconciler tests](../tests/ForumReports.Tests/ReconcilerTests.cs) |
+
+## Limits
+
+The demo runs one instance of each service. The [horizontal scaling plan](decisions/0007-horizontal-scaling.md) covers concurrent startup, competing workers and multi-replica verification.
+
+Local projections trade immediate consistency for independent service availability. A blocked user can still write briefly. Five reports on one post can amplify a single wrong decision. The system has no appeal or unblock workflow.
+
+See the [architecture decisions](decisions/README.md) for alternatives, [operations](operations.md) for recovery and the [roadmap](roadmap.md) for planned changes.

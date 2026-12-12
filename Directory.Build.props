@@ -1,0 +1,20 @@
+<Project>
+  <!-- Rules that a compiler can enforce are enforced here, not written as text for agents. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <!-- packages.lock.json is committed; CI (GitHub sets CI=true) fails if it would change. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+  </PropertyGroup>
+
+  <Target Name="CheckCoreDependencies" BeforeTargets="CoreCompile"
+          Condition="$(MSBuildProjectName.EndsWith('.Core'))">
+    <Error Condition="'@(ProjectReference)' != '' or '@(PackageReference)' != ''"
+           Text="$(MSBuildProjectName) must stay independent of packages and other projects. Put adapters in the service host." />
+    <Error Condition="'%(FrameworkReference.Identity)' != 'Microsoft.NETCore.App'"
+           Text="$(MSBuildProjectName) cannot depend on %(FrameworkReference.Identity)." />
+  </Target>
+</Project>
