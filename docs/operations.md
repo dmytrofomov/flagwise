@@ -1,8 +1,22 @@
 # Operating Flagwise
 
+## Health and shutdown
+
+All four APIs expose the same uncached probes. Use `GET /health/ready` for traffic routing and deployment checks.
+
+| Probe | HTTP 200 means |
+| --- | --- |
+| `/health/startup` | Host initialization has completed. Before the listener opens, connections can fail. |
+| `/health/live` | The HTTP process can respond. The legacy `/health` also returns the service name. |
+| `/health/ready` | The host is running, EF migrations are current, Wolverine storage is provisioned and its RabbitMQ transport is healthy. |
+
+Readiness returns `503` during startup, shutdown or dependency failure. Each dependency check has a three-second timeout. The external model is outside the readiness check because assessment runs asynchronously. Direct callers can still reach a running API during a dependency outage. Route through a readiness-aware load balancer to withdraw traffic.
+
+On `SIGTERM`, reject new work and stop polling. Allow active HTTP requests to drain. Moderation gives claimed assessments ten seconds to finish. Interrupted jobs become eligible after lease expiry. The host has a 30-second shutdown budget and Compose allows 40 seconds before forceful termination.
+
 ## Recover after replacing a local database container
 
-`GET /health` checks the HTTP process only. If Compose replaces PostgreSQL while the APIs stay running, a write can fail with `57P01` on an old connection. Check `docker compose ps` and the API logs. Once PostgreSQL and RabbitMQ are healthy, recreate just the APIs to open fresh connections.
+If Compose replaces PostgreSQL while the APIs stay running, a write can fail with `57P01` on an old connection. Check `docker compose ps` and the API logs. If readiness fails to recover after PostgreSQL and RabbitMQ are healthy, recreate just the APIs to open fresh connections.
 
 ```sh
 docker compose up -d --force-recreate --no-deps accounts posts reports moderation
@@ -12,9 +26,21 @@ This leaves the data services and volumes in place. Verify writes with the [demo
 
 ## Upgrade a database
 
-Each API applies its own [EF Core migrations](../tools/Schema/Factories.cs) before starting consumers. The local stack runs one instance per service. Schedule a maintenance window for upgrades that change tables. A database upgrade is independent of broker topology.
+Run an image without arguments or with `serve` to start the API. Use `--help` to list its commands. An unknown command exits with code 2.
 
-This baseline requires empty service databases and new queues. Each service has one EF migration for business tables and indexes. Wolverine provisions its own `wolverine` schema in the same database. The owning role needs permission to create schemas and tables. EF tracks application migrations in `__EFMigrationsHistory`.
+The one-shot `migrate` command applies [EF Core migrations](../tools/Schema/Factories.cs) and prepares Wolverine storage in PostgreSQL without starting HTTP, consumers or workers. The migration role needs schema and table creation privileges. Compose uses the same database role for both processes today.
+
+Local and Google Cloud Compose wait for each service's migration job to succeed before starting its API. Inspect `docker compose ps -a` and `docker compose logs accounts-migrate` if startup fails. On other platforms, run one migration job per service before deploying replicas. Serialize deployments that target the same database.
+
+```sh
+# With the images built and PostgreSQL running, repeat an individual migration.
+docker compose run --rm --no-deps accounts migrate
+
+# Optional demo data requires RabbitMQ and a migrated Accounts database.
+docker compose run --rm --no-deps accounts seed
+```
+
+The seed skips existing IDs and names. Each new user and its `UserCreated` envelopes commit together. The API never seeds users. Schedule a maintenance window for incompatible upgrades.
 
 Keep applied migrations immutable. Back up the databases, rehearse new migrations on restored copies and verify pending outbox messages, reports and cached decisions. Drain jobs before changing the assessment configuration. Prefer forward fixes and check schema compatibility before rolling back binaries.
 

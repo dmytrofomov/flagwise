@@ -11,6 +11,8 @@ docker compose up --build -d
 pwsh -File ./demo.ps1
 ```
 
+Compose runs a migration job before each API starts. The demo creates its own users. To add seven optional sample accounts, run `docker compose run --rm --no-deps accounts seed` after startup.
+
 The [demo](demo.ps1) checks rejection, duplicate prevention and blocking. After the block propagates, writes return `403` and existing posts stay visible. Stop the stack with `docker compose stop`.
 
 > **Local use only.** The APIs trust identity headers. Anyone with access can impersonate users or support staff. Keep ports private and use synthetic data.
@@ -39,7 +41,7 @@ See the [system design](docs/system-design.md), [reporting policy](docs/assumpti
 
 ## Local API
 
-Send JSON for writes. Use `X-User-Id: <guid>` for posts and reports and `X-Role: Support` for the report summary. Every service exposes `GET /health`.
+Send JSON for writes. Use `X-User-Id: <guid>` for posts and reports and `X-Role: Support` for the report summary. Check `GET /health/ready` before sending traffic. See [health and shutdown](docs/operations.md#health-and-shutdown) for all probes.
 
 | Service | Port | Routes |
 | --- | --- | --- |

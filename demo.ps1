@@ -50,7 +50,7 @@ function Summary([string]$UserId) {
 try {
     foreach ($service in $accounts, $posts, $reports, $moderation) {
         Wait-For {
-            try { return (Invoke-Api GET "$service/health").Status -eq 200 }
+            try { return (Invoke-Api GET "$service/health/ready").Status -eq 200 }
             catch { return $false }
         } "$service readiness"
     }

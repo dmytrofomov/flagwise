@@ -1,3 +1,4 @@
+using BuildingBlocks.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,9 +18,12 @@ public static class MessagingExtensions
         if (!string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
             services.AddForumTelemetry(service);
 
+        var useRabbitMq = configuration["Messaging:Transport"] != "InMemory";
+        services.AddServiceHealth<TDbContext>(useRabbitMq);
         services.AddDbContext<TDbContext>(options => options.UseNpgsql(connection));
         services.AddWolverine(opts =>
         {
+            opts.AutoBuildMessageStorageOnStartup = JasperFx.AutoCreate.None;
             opts.UseRuntimeCompilation();
             opts.CodeGeneration.TypeLoadMode = JasperFx.CodeGeneration.TypeLoadMode.Dynamic;
             opts.ApplicationAssembly = typeof(TDbContext).Assembly;
@@ -35,7 +39,7 @@ public static class MessagingExtensions
             opts.OnException<Exception>().RetryWithCooldown(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(500))
                 .Then.MoveToErrorQueue();
 
-            if (configuration["Messaging:Transport"] == "InMemory")
+            if (!useRabbitMq)
             {
                 // Only test hosts register local handlers for every outbound contract.
                 opts.OnHandlersDiscovered(discovered =>

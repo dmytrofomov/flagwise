@@ -4,17 +4,20 @@
 # $${NAME} is filled from /opt/forum-reports/.env when compose runs.
 
 x-service: &service
+  stop_grace_period: 40s
   restart: unless-stopped
-  depends_on:
-    rabbitmq:
-      condition: service_healthy
-    postgres:
-      condition: service_healthy
   logging:
     driver: json-file
     options:
       max-size: "10m"
       max-file: "3"
+
+x-migration: &migration
+  command: ["migrate"]
+  restart: "no"
+  depends_on:
+    postgres:
+      condition: service_healthy
 
 services:
   rabbitmq:
@@ -57,11 +60,22 @@ services:
       timeout: 5s
       retries: 20
 
+  accounts-migrate:
+    <<: *migration
+    image: &accounts-image ${registry}/accounts:${image_tag}
+    environment:
+      ConnectionStrings__Db: &accounts-db Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
+
   accounts:
     <<: *service
-    image: ${registry}/accounts:${image_tag}
+    image: *accounts-image
+    depends_on:
+      accounts-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
+      ConnectionStrings__Db: *accounts-db
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -69,11 +83,22 @@ services:
     ports:
       - "5101:8080"
 
+  posts-migrate:
+    <<: *migration
+    image: &posts-image ${registry}/posts:${image_tag}
+    environment:
+      ConnectionStrings__Db: &posts-db Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
+
   posts:
     <<: *service
-    image: ${registry}/posts:${image_tag}
+    image: *posts-image
+    depends_on:
+      posts-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
+      ConnectionStrings__Db: *posts-db
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -81,11 +106,22 @@ services:
     ports:
       - "5102:8080"
 
+  reports-migrate:
+    <<: *migration
+    image: &reports-image ${registry}/reports:${image_tag}
+    environment:
+      ConnectionStrings__Db: &reports-db Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
+
   reports:
     <<: *service
-    image: ${registry}/reports:${image_tag}
+    image: *reports-image
+    depends_on:
+      reports-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
+      ConnectionStrings__Db: *reports-db
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -95,11 +131,22 @@ services:
     ports:
       - "5103:8080"
 
+  moderation-migrate:
+    <<: *migration
+    image: &moderation-image ${registry}/moderation:${image_tag}
+    environment:
+      ConnectionStrings__Db: &moderation-db Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
+
   moderation:
     <<: *service
-    image: ${registry}/moderation:${image_tag}
+    image: *moderation-image
+    depends_on:
+      moderation-migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
+      ConnectionStrings__Db: *moderation-db
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum

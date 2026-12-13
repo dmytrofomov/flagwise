@@ -23,7 +23,7 @@ Flagwise runs four independent .NET services. Each [service directory](../src/Se
 | Producer stops after commit | Wolverine recovers stored envelopes | [Broker tests](../tests/ForumReports.BrokerTests/BrokerTests.cs) |
 | The same event arrives twice | Inbox deduplication and conditional database writes | [Idempotency tests](../tests/ForumReports.Tests/IdempotencyTests.cs) |
 | Provider fails or a worker stops | Backoff and expiring leases allow another attempt | [Job tests](../tests/ForumReports.Tests/AssessmentJobTests.cs) |
-| A report stays pending or a threshold goes unanswered | Reports re-announces stale work | [Reconciler tests](../tests/ForumReports.Tests/ReconcilerTests.cs) |
+| A report stays pending or a threshold goes unanswered | Reports replicas schedule one retry per overdue record and interval | [Reconciler tests](../tests/ForumReports.Tests/ReconcilerTests.cs) |
 
 ## Limits
 

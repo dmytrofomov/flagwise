@@ -9,6 +9,55 @@ public class ReconcilerTests
 {
     private static readonly DateTime LongAgo = DateTime.UtcNow.AddMinutes(-10);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Competing_reconcilers_publish_once_for_the_same_stale_row(bool pending)
+    {
+        await using var forum = new ForumSystem(requireModeration: true);
+        var author = await forum.CreateUserAsync();
+        if (pending)
+        {
+            var post = await forum.CreatePostAsync(author, ModerationTests.Flood);
+            await AddPendingReportAsync(forum, Guid.NewGuid(), author, post, LongAgo);
+        }
+        else
+        {
+            await forum.WithReportsDbAsync(db =>
+            {
+                db.ReportedUserCounters.Add(new ReportedUserCounter { UserId = author, DistinctReporters = 5 });
+                return db.SaveChangesAsync();
+            });
+        }
+
+        var counts = await forum.WithReportsDbAsync(async db =>
+        {
+            // Hold the row until both sessions have read the same eligible version.
+            await using var tx = await db.Database.BeginTransactionAsync();
+            if (pending)
+                await db.Reports.ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, r => r.Status));
+            else
+                await db.ReportedUserCounters.ExecuteUpdateAsync(s => s.SetProperty(c => c.DistinctReporters, 5));
+
+            var passes = Task.WhenAll(forum.ReconcileAsync(), forum.ReconcileAsync());
+            await ForumSystem.EventuallyAsync(() => forum.WithReportsDbAsync(async observer =>
+                await observer.Database.SqlQuery<int>($"""
+                    SELECT count(*)::int AS "Value" FROM "pg_stat_activity"
+                    WHERE "datname" = current_database() AND "wait_event_type" = 'Lock'
+                    """).SingleAsync() >= 2));
+            await tx.RollbackAsync();
+            return await passes;
+        });
+
+        Assert.Equal(new[] { 0, 1 }, counts.Order());
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(pending
+            ? forum.Published<ReportSubmitted>().Any()
+            : forum.Published<UserReportThresholdReached>().Any()));
+        await forum.WaitUntilQuietAsync();
+        if (pending) Assert.Single(forum.Published<ReportSubmitted>());
+        else Assert.Single(forum.Published<UserReportThresholdReached>());
+    }
+
     [Fact]
     public async Task Report_left_pending_by_a_lost_request_is_assessed_after_reconciliation()
     {
@@ -19,11 +68,11 @@ public class ReconcilerTests
         // The report exists, but its ReportSubmitted never reached Moderation.
         await AddPendingReportAsync(forum, Guid.NewGuid(), author, post, LongAgo);
 
-        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Equal(1, await forum.ReconcileAsync());
 
         await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(author)).DistinctReporters == 1);
         Assert.Equal(ReportStatus.Valid, (await forum.GetReportSummaryAsync(author)).Reports.Single().Status);
-        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Equal(0, await forum.ReconcileAsync());
     }
 
     [Fact]
@@ -42,7 +91,7 @@ public class ReconcilerTests
         await forum.WaitUntilQuietAsync();
         await AddPendingReportAsync(forum, reportId, author, post, LongAgo, reporter);
 
-        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Equal(1, await forum.ReconcileAsync());
 
         await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(author)).DistinctReporters == 1);
         Assert.Equal(1, await forum.WithModerationDbAsync(db => db.Assessments.CountAsync()));
@@ -55,7 +104,7 @@ public class ReconcilerTests
         var author = await forum.CreateUserAsync();
         await AddPendingReportAsync(forum, Guid.NewGuid(), author, Guid.NewGuid(), DateTime.UtcNow);
 
-        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Equal(0, await forum.ReconcileAsync());
         Assert.Empty(forum.Published<ReportSubmitted>());
     }
 
@@ -71,10 +120,12 @@ public class ReconcilerTests
             return await db.SaveChangesAsync();
         });
 
-        Assert.Equal(1, await forum.ReconcileAsync(DateTime.UtcNow));
+        Assert.Equal(1, await forum.ReconcileAsync());
 
         await forum.WaitUntilBlockedEverywhereAsync(user);
-        Assert.Equal(0, await forum.ReconcileAsync(DateTime.UtcNow.AddMinutes(10)));
+        await forum.WithReportsDbAsync(db => db.ReportedUserCounters
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, LongAgo)));
+        Assert.Equal(0, await forum.ReconcileAsync());
         Assert.Single(forum.Published<UserBlocked>());
     }
 

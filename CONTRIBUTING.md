@@ -26,7 +26,7 @@ dotnet test tests/ForumReports.BrokerTests --configuration Release -p:RestoreLoc
 
 The main suite runs all four APIs in process with Wolverine local queues and a test-only bridge between hosts. The separate broker project exercises real RabbitMQ. Both create and drop isolated PostgreSQL databases. Use a disposable local server. The Compose defaults are `forum` / `forum-local-dev` on `127.0.0.1` with ports `5432` and `5672`. RabbitMQ management listens on `15672`.
 
-Use `docker compose stop` when finished. Each service runs [EF Core migrations](docs/operations.md#upgrade-a-database). Test changes on empty and populated databases. **`docker compose down -v` deletes local volumes and their data.**
+Use `docker compose stop` when finished. Compose runs separate [migration jobs](docs/operations.md#upgrade-a-database). Test changes on empty and populated databases. **`docker compose down -v` deletes local volumes and their data.**
 
 ### Slow disk checkpoints on Docker Desktop
 

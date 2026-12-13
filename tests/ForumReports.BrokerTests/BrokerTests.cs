@@ -1,13 +1,18 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Accounts.Api;
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using Reports.Api;
+using Reports.Core;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.Runtime;
@@ -35,7 +40,7 @@ public sealed class BrokerTests : IAsyncLifetime
         _channel = await _connection.CreateChannelAsync(cancellationToken: Ct);
     }
 
-    private async Task<IHost> StartAsync<T>(string service, string connection, params Type[] handlers)
+    private IHost BuildHost<T>(string service, string connection, bool solo, params Type[] handlers)
         where T : DbContext
     {
         var builder = Host.CreateApplicationBuilder();
@@ -47,15 +52,25 @@ public sealed class BrokerTests : IAsyncLifetime
         builder.Configuration["RabbitMq:QueuePrefix"] = _options.QueuePrefix;
         builder.Services.AddSingleton(new Probe());
         builder.Services.AddMessaging<T>(builder.Configuration, connection, service, handlers);
-        builder.Services.ConfigureWolverine(opts =>
+        if (typeof(T) == typeof(ReportsDbContext)) builder.Services.AddScoped<ReportReconciler>();
+        if (solo)
         {
-            opts.Durability.Mode = DurabilityMode.Solo;
-            opts.Durability.OrphanedMessageSweepPollingTime = TimeSpan.FromMilliseconds(250);
-        });
+            builder.Services.ConfigureWolverine(opts =>
+            {
+                opts.Durability.Mode = DurabilityMode.Solo;
+                opts.Durability.OrphanedMessageSweepPollingTime = TimeSpan.FromMilliseconds(250);
+            });
+        }
         var host = builder.Build();
         _hosts.Add(host);
-        await using var scope = host.Services.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<T>().Database.MigrateAsync(Ct);
+        return host;
+    }
+
+    private async Task<IHost> StartAsync<T>(string service, string connection, params Type[] handlers)
+        where T : DbContext
+    {
+        var host = BuildHost<T>(service, connection, true, handlers);
+        await host.Services.MigrateAsync<T>(Ct);
         await host.StartAsync(Ct);
         return host;
     }
@@ -75,6 +90,100 @@ public sealed class BrokerTests : IAsyncLifetime
     }
 
     private static IWolverineRuntime Runtime(IHost host) => host.Services.GetRequiredService<IWolverineRuntime>();
+
+    [Fact]
+    public async Task Readiness_uses_the_connected_Wolverine_transport()
+    {
+        var accounts = await AccountsAsync();
+        var health = accounts.Services.GetRequiredService<HealthCheckService>();
+        var report = await health.CheckHealthAsync(Ct);
+        Assert.Equal(HealthStatus.Healthy, report.Entries["rabbitmq"].Status);
+        Assert.Equal(HealthStatus.Healthy, report.Entries["postgres"].Status);
+    }
+
+    [Fact]
+    public async Task Two_seeders_create_seven_accounts_and_publish_once_to_each_queue()
+    {
+        var first = BuildHost<AccountsDbContext>("accounts", _accounts, false, typeof(BlockUserOnThresholdReached));
+        var second = BuildHost<AccountsDbContext>("accounts", _accounts, false, typeof(BlockUserOnThresholdReached));
+        await first.Services.MigrateAsync<AccountsDbContext>(Ct);
+        await Task.WhenAll(first.StartAsync(Ct), second.StartAsync(Ct));
+        await Task.WhenAll(AccountsSeed.InsertAsync(first.Services, Ct), AccountsSeed.InsertAsync(second.Services, Ct));
+        await AccountsSeed.InsertAsync(first.Services, Ct);
+
+        await using var scope = first.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AccountsDbContext>();
+        Assert.Equal(7, await db.Users.CountAsync(Ct));
+        var ids = await db.Users.Select(u => u.Id).ToArrayAsync(Ct);
+        foreach (var target in new[] { "posts", "reports" })
+            await VerifyQueueAsync<UserCreated>(target, ids, message => message.UserId);
+    }
+
+    [Fact]
+    public async Task Two_replicas_retry_each_unanswered_record_once_per_interval_after_upgrade()
+    {
+        var first = BuildHost<ReportsDbContext>("reports", _reports, false, typeof(RememberUser), typeof(RememberBlockedUser));
+        var second = BuildHost<ReportsDbContext>("reports", _reports, false, typeof(RememberUser), typeof(RememberBlockedUser));
+        await using var scope = first.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ReportsDbContext>();
+        await db.GetService<IMigrator>().MigrateAsync(db.Database.GetMigrations().First(), Ct);
+        var stale = DateTime.UtcNow.AddMinutes(-10);
+        for (var i = 0; i < 2; i++)
+        {
+            db.Reports.Add(new Report
+            {
+                Id = Guid.NewGuid(), ReporterId = Guid.NewGuid(), ReportedUserId = Guid.NewGuid(),
+                PostId = Guid.NewGuid(), Reason = "spam", CreatedAtUtc = stale, Status = ReportStatus.Pending
+            });
+            db.ReportedUserCounters.Add(new ReportedUserCounter
+            {
+                UserId = Guid.NewGuid(), DistinctReporters = 5, ThresholdAnnouncedAtUtc = stale
+            });
+        }
+        await db.SaveChangesAsync(Ct);
+        await first.Services.MigrateAsync<ReportsDbContext>(Ct);
+        await Task.WhenAll(first.StartAsync(Ct), second.StartAsync(Ct));
+
+        await using (var failed = first.Services.CreateAsyncScope())
+        {
+            var store = failed.ServiceProvider.GetRequiredService<ReportsDbContext>();
+            store.SavingChanges += (_, _) => throw new InvalidOperationException("Injected outbox failure");
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => failed.ServiceProvider.GetRequiredService<ReportReconciler>().RunAsync(Ct));
+            Assert.Equal("Injected outbox failure", error.Message);
+        }
+        Assert.Empty(await Runtime(first).Storage.Admin.AllOutgoingAsync());
+        await CheckIntervalAsync();
+        await db.Reports.ExecuteUpdateAsync(s => s.SetProperty(r => r.LastSubmittedAtUtc, stale), Ct);
+        await db.ReportedUserCounters.ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, stale), Ct);
+        await CheckIntervalAsync();
+
+        async Task CheckIntervalAsync()
+        {
+            Assert.Equal(4, (await Task.WhenAll(RunAsync(first), RunAsync(second))).Sum());
+            Assert.Equal(0, (await Task.WhenAll(RunAsync(first), RunAsync(second))).Sum());
+            await VerifyQueueAsync<ReportSubmitted>("moderation", await db.Reports.Select(r => r.Id).ToArrayAsync(Ct),
+                message => message.ReportId);
+            await VerifyQueueAsync<UserReportThresholdReached>("accounts",
+                await db.ReportedUserCounters.Select(c => c.UserId).ToArrayAsync(Ct), message => message.UserId);
+        }
+
+        async Task<int> RunAsync(IHost host)
+        {
+            await using var pass = host.Services.CreateAsyncScope();
+            return await pass.ServiceProvider.GetRequiredService<ReportReconciler>().RunAsync(Ct);
+        }
+    }
+
+    private async Task VerifyQueueAsync<T>(string target, Guid[] expected, Func<T, Guid> key)
+    {
+        var queue = Queue(target);
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(queue, Ct) >= expected.Length);
+        var actual = new List<Guid>();
+        while (await _channel.BasicGetAsync(queue, true, Ct) is { } delivery)
+            actual.Add(key(JsonSerializer.Deserialize<T>(delivery.Body.Span)!));
+        Assert.Equal(expected.Order(), actual.Order());
+    }
 
     [Fact]
     public async Task Publisher_provisions_both_durable_subscriptions_before_consumers_start()

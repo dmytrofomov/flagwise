@@ -25,6 +25,9 @@ public class BlockedUser
 
 public class ReportsDbContext(DbContextOptions<ReportsDbContext> options) : DbContext(options)
 {
+    [DbFunction("clock_timestamp", IsBuiltIn = true)]
+    internal static DateTime ClockUtc() => throw new NotSupportedException();
+
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<KnownUser> KnownUsers => Set<KnownUser>();
     public DbSet<ReportedUserCounter> ReportedUserCounters => Set<ReportedUserCounter>();

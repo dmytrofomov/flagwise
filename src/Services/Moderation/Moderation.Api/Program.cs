@@ -1,5 +1,5 @@
+using BuildingBlocks.Hosting;
 using BuildingBlocks.Messaging;
-using Microsoft.EntityFrameworkCore;
 using Moderation.Api;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -23,19 +23,9 @@ else
 builder.Services.AddSingleton<AssessmentConfiguration>();
 builder.Services.AddHostedService<AssessmentWorker>();
 
-var app = builder.Build();
+await using var app = builder.Build();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<ModerationDbContext>();
-    await db.Database.MigrateAsync();
-    var configuration = scope.ServiceProvider.GetRequiredService<AssessmentConfiguration>();
-    if (await db.Jobs.AnyAsync(j => j.ConfigurationId != configuration.Id))
-        throw new InvalidOperationException(
-            "Pending assessments require the previous configuration. Restore it and drain Jobs before switching.");
-}
-
-app.MapGet("/health", () => Results.Ok(new { service = "moderation" }));
+app.MapServiceHealth("moderation");
 
 app.MapGet("/rules", () => Results.Ok(new
 {
@@ -44,7 +34,7 @@ app.MapGet("/rules", () => Results.Ok(new
     offlineAssessor = OfflineAssessor.Name + " (checks R1 and R2 only)",
 }));
 
-app.Run();
+return await app.RunServiceAsync<ModerationDbContext>(args, validateStartup: AssessmentConfiguration.ValidatePendingJobsAsync);
 
 namespace Moderation.Api
 {

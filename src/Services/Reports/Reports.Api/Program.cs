@@ -1,5 +1,5 @@
+using BuildingBlocks.Hosting;
 using BuildingBlocks.Messaging;
-using Microsoft.EntityFrameworkCore;
 using Reports.Api;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,19 +18,14 @@ builder.Services.AddScoped(sp =>
 builder.Services.AddScoped<ReportReconciler>();
 builder.Services.AddHostedService<ReportReconcilerService>();
 
-var app = builder.Build();
+await using var app = builder.Build();
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<ReportsDbContext>().Database.MigrateAsync();
-}
-
-app.MapGet("/health", () => Results.Ok(new { service = "reports" }));
+app.MapServiceHealth("reports");
 
 app.MapPost("/reports", SubmitReport.HandleAsync);
 app.MapGet("/users/{userId:guid}/reports", GetReportSummary.HandleAsync);
 
-app.Run();
+return await app.RunServiceAsync<ReportsDbContext>(args);
 
 namespace Reports.Api
 {

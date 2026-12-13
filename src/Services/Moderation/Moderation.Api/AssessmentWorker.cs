@@ -10,17 +10,22 @@ namespace Moderation.Api;
 /// <summary>Two independent loops bound provider concurrency per instance.</summary>
 internal sealed class AssessmentWorker(
     IServiceScopeFactory scopes, AssessmentConfiguration configuration, IOptions<ModelOptions> options,
-    ILogger<AssessmentWorker> logger) : BackgroundService
+    IHostApplicationLifetime lifetime, ILogger<AssessmentWorker> logger) : BackgroundService
 {
     private static readonly Counter<long> Failures = ForumTelemetry.Meter.CreateCounter<long>("moderation.failures");
     private static readonly Counter<long> Retries = ForumTelemetry.Meter.CreateCounter<long>("moderation.retries");
     private static readonly Histogram<double> Duration = ForumTelemetry.Meter.CreateHistogram<double>("moderation.duration", "s");
     private readonly TimeSpan _lease = TimeSpan.FromSeconds(Math.Max(60, options.Value.TimeoutSeconds + 30));
 
-    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(RunAsync(stoppingToken), RunAsync(stoppingToken));
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var intake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        using var drain = new CancellationTokenSource();
+        using var shutdown = intake.Token.Register(() => drain.CancelAfter(TimeSpan.FromSeconds(10)));
+        await Task.WhenAll(RunAsync(intake.Token, drain.Token), RunAsync(intake.Token, drain.Token));
+    }
 
-    private async Task RunAsync(CancellationToken ct)
+    private async Task RunAsync(CancellationToken ct, CancellationToken drainToken)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -33,7 +38,7 @@ internal sealed class AssessmentWorker(
                 {
                     var assessor = scope.ServiceProvider.GetRequiredService<IPostAssessor>();
                     var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ModerationDbContext>>();
-                    await ProcessAsync(outbox, job, assessor, ct);
+                    await ProcessAsync(outbox, job, assessor, drainToken);
                     continue;
                 }
             }

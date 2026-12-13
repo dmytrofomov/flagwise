@@ -57,7 +57,7 @@ The workflow applies changes automatically once triggered. Review repository and
 
 Run **Deploy to Google Cloud** from the Actions tab on `main`. It builds the four images, tags
 them with the commit SHA, pushes them, applies `app/` with that tag, re-runs the VM start-up
-script over SSH through IAP and checks `/health` on all four services. Check the workflow logs for startup and health failures.
+script over SSH through IAP and checks `/health/ready` on all four services. Compose gates each API on its [migration job](../docs/operations.md#upgrade-a-database). Demo accounts are opt-in.
 
 Only `main` can deploy: the identity provider refuses tokens from other branches and repositories.
 

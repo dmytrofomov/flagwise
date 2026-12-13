@@ -1,5 +1,6 @@
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
+using Microsoft.EntityFrameworkCore;
 
 namespace ForumReports.Tests;
 
@@ -14,9 +15,24 @@ public class ContractTests
     }
 
     [Fact]
+    public async Task Demo_users_are_opt_in_and_concurrent_seeds_publish_once_per_insert()
+    {
+        await using var forum = new ForumSystem();
+        Assert.Equal("[]", await forum.Accounts.GetStringAsync("/users"));
+        await forum.CreateUserAsync();
+        await Task.WhenAll(forum.SeedAccountsAsync(), forum.SeedAccountsAsync());
+        await forum.SeedAccountsAsync();
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<UserCreated>().Count() >= 8));
+        Assert.Equal(8, forum.Published<UserCreated>().Count());
+        Assert.Equal(8, forum.Published<UserCreated>().Select(e => e.UserId).Distinct().Count());
+        Assert.Equal(8, await forum.WithAccountsDbAsync(db => db.Users.CountAsync()));
+    }
+
+    [Fact]
     public async Task Public_json_shapes_are_stable()
     {
         await using var forum = new ForumSystem();
+        await forum.SeedAccountsAsync();
         Assert.Equal("{\"service\":\"accounts\"}", await forum.Accounts.GetStringAsync("/health"));
         Assert.Equal("{\"service\":\"posts\"}", await forum.Posts.GetStringAsync("/health"));
         Assert.Equal("{\"service\":\"reports\"}", await forum.Reports.GetStringAsync("/health"));

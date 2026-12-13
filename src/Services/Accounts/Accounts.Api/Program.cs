@@ -1,4 +1,5 @@
 using Accounts.Api;
+using BuildingBlocks.Hosting;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -6,18 +7,16 @@ var builder = WebApplication.CreateBuilder(args);
 
 var connection = builder.Configuration.GetConnectionString("Db")
     ?? "Host=localhost;Database=accounts;Username=accounts;Password=forum-local-dev";
+
 builder.Services.AddMessaging<AccountsDbContext>(builder.Configuration, connection, "accounts",
     typeof(BlockUserOnThresholdReached));
 
 builder.Services.AddScoped<IRegistrationStore, RegistrationStore>();
 builder.Services.AddScoped<RegisterUser>();
-builder.Services.AddHostedService<AccountsSeed>();
 
-var app = builder.Build();
-await using (var scope = app.Services.CreateAsyncScope())
-    await scope.ServiceProvider.GetRequiredService<AccountsDbContext>().Database.MigrateAsync();
+await using var app = builder.Build();
 
-app.MapGet("/health", () => Results.Ok(new { service = "accounts" }));
+app.MapServiceHealth("accounts");
 
 app.MapGet("/users", async (AccountsDbContext db, CancellationToken ct) =>
     Results.Ok(await db.Users.OrderBy(u => u.UserName).Select(u => UserResponse.From(u)).ToListAsync(ct)));
@@ -39,7 +38,7 @@ app.MapPost("/users", async (CreateUserRequest request, RegisterUser handler, Ca
     };
 });
 
-app.Run();
+return await app.RunServiceAsync<AccountsDbContext>(args, seed: () => AccountsSeed.RunAsync(app.Configuration, connection));
 
 namespace Accounts.Api
 {

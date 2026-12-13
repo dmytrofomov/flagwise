@@ -1,3 +1,4 @@
+using BuildingBlocks.Hosting;
 using BuildingBlocks.Messaging;
 using BuildingBlocks.Web;
 using Microsoft.EntityFrameworkCore;
@@ -13,16 +14,11 @@ builder.Services.AddMessaging<PostsDbContext>(builder.Configuration, connection,
 builder.Services.AddScoped<IPublicationStore, PublicationStore>();
 builder.Services.AddScoped<PublishPost>();
 
-var app = builder.Build();
+await using var app = builder.Build();
 
 const int MaxPostsInList = 200;
 
-await using (var scope = app.Services.CreateAsyncScope())
-{
-    await scope.ServiceProvider.GetRequiredService<PostsDbContext>().Database.MigrateAsync();
-}
-
-app.MapGet("/health", () => Results.Ok(new { service = "posts" }));
+app.MapServiceHealth("posts");
 
 app.MapGet("/posts", async (PostsDbContext db, CancellationToken ct) =>
     Results.Ok(await db.Posts.OrderByDescending(p => p.CreatedAtUtc).Take(MaxPostsInList).Select(p => PostResponse.From(p)).ToListAsync(ct)));
@@ -50,7 +46,7 @@ app.MapPost("/posts", async (CreatePostRequest request, HttpContext http, Publis
     };
 });
 
-app.Run();
+return await app.RunServiceAsync<PostsDbContext>(args);
 
 namespace Posts.Api
 {

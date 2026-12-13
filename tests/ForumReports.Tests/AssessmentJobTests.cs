@@ -65,6 +65,27 @@ public class AssessmentJobTests
     }
 
     [Fact]
+    public async Task Shutdown_drains_an_assessment_already_in_progress()
+    {
+        var gate = new SlowFirstCall();
+        await using var forum = new ForumSystem(true, gate);
+        var users = await forum.CreateUsersAsync(2);
+        var post = await forum.CreatePostAsync(users[0], ModerationTests.Flood);
+        await forum.ReportAsync(users[1], post);
+        await gate.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = forum.ModerationStopping.Register(() => stopping.TrySetResult());
+        var restart = forum.RestartModerationAsync(new OfflineAssessor());
+        await stopping.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        gate.Release.TrySetResult();
+        await restart.WaitAsync(TimeSpan.FromSeconds(20));
+        await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(users[0])).DistinctReporters == 1);
+        Assert.Single(forum.Published<ReportAssessed>());
+        Assert.False(await forum.WithModerationDbAsync(db => db.Jobs.AnyAsync()));
+    }
+
+    [Fact]
     public async Task Restart_recovers_an_interrupted_job_without_a_second_report_delivery()
     {
         var gate = new SlowFirstCall();

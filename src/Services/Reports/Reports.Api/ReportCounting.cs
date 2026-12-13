@@ -18,7 +18,7 @@ internal static class ReportCounting
         {
             await outbox.PublishAsync(new UserReportThresholdReached(reportedUserId, distinctReporters));
             await db.ReportedUserCounters.Where(c => c.UserId == reportedUserId)
-                .ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, DateTime.UtcNow), ct);
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, _ => ReportsDbContext.ClockUtc()), ct);
         }
     }
 }

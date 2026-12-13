@@ -15,69 +15,84 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
     private const int BatchSize = 50;
     private readonly ReportingOptions _options = options.Value;
 
-    public async Task<int> RunAsync(DateTime nowUtc, CancellationToken ct)
+    public async Task<int> RunAsync(CancellationToken ct)
     {
-        var cutoff = nowUtc.AddSeconds(-_options.RedriveAfterSeconds);
-
         if (PendingAge.Enabled)
         {
-            var oldest = await db.Reports.Where(r => r.Status == ReportStatus.Pending)
-                .MinAsync(r => (DateTime?)r.CreatedAtUtc, ct);
-            PendingAge.Record(oldest.HasValue ? (nowUtc - oldest.Value).TotalSeconds : 0);
+            var age = await db.Reports.Where(r => r.Status == ReportStatus.Pending)
+                .MaxAsync(r => (TimeSpan?)(DateTime.UtcNow - r.CreatedAtUtc), ct);
+            PendingAge.Record(age?.TotalSeconds ?? 0);
         }
 
-        var stalePending = await db.Reports
-            .Where(r => r.Status == ReportStatus.Pending && (r.LastSubmittedAtUtc ?? r.CreatedAtUtc) < cutoff)
-            .OrderBy(r => r.CreatedAtUtc)
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var retries = 0;
+        var pending = db.Reports.Where(r => r.Status == ReportStatus.Pending &&
+            (r.LastSubmittedAtUtc ?? r.CreatedAtUtc) < DateTime.UtcNow.AddSeconds(-_options.RedriveAfterSeconds));
+        var reports = await pending.OrderBy(r => r.CreatedAtUtc).ThenBy(r => r.Id)
             .Take(BatchSize)
+            .Select(r => new { r.Id, r.LastSubmittedAtUtc, r.ReporterId, r.ReportedUserId, r.PostId, r.Reason })
             .ToListAsync(ct);
-        foreach (var report in stalePending)
+
+        // Recheck eligibility and the observed timestamp after any concurrent row lock.
+        foreach (var report in reports)
         {
+            var claimed = await pending
+                .Where(r => r.Id == report.Id && r.LastSubmittedAtUtc == report.LastSubmittedAtUtc)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.LastSubmittedAtUtc, _ => ReportsDbContext.ClockUtc()), ct);
+            if (claimed == 0) continue;
+
             await outbox.PublishAsync(new ReportSubmitted(
                 report.Id, report.ReporterId, report.ReportedUserId, report.PostId, report.Reason, RequireModeration: true));
-            report.LastSubmittedAtUtc = nowUtc;
+            retries++;
         }
 
-        var unanswered = await db.ReportedUserCounters
-            .Where(c => c.DistinctReporters >= _options.BlockThreshold
-                && (c.ThresholdAnnouncedAtUtc == null || c.ThresholdAnnouncedAtUtc < cutoff)
-                && !db.BlockedUsers.Any(b => b.UserId == c.UserId))
+        var unanswered = db.ReportedUserCounters.Where(c => c.DistinctReporters >= _options.BlockThreshold
+            && (c.ThresholdAnnouncedAtUtc == null ||
+                c.ThresholdAnnouncedAtUtc < DateTime.UtcNow.AddSeconds(-_options.RedriveAfterSeconds))
+            && !db.BlockedUsers.Any(b => b.UserId == c.UserId));
+        var counters = await unanswered.AsNoTracking()
             .OrderBy(c => c.ThresholdAnnouncedAtUtc ?? DateTime.MinValue).ThenBy(c => c.UserId)
             .Take(BatchSize)
             .ToListAsync(ct);
-        foreach (var counter in unanswered)
+        foreach (var counter in counters)
         {
+            var claimed = await unanswered
+                .Where(c => c.UserId == counter.UserId && c.ThresholdAnnouncedAtUtc == counter.ThresholdAnnouncedAtUtc)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, _ => ReportsDbContext.ClockUtc()), ct);
+            if (claimed == 0) continue;
+
             await outbox.PublishAsync(new UserReportThresholdReached(counter.UserId, counter.DistinctReporters));
-            counter.ThresholdAnnouncedAtUtc = nowUtc;
+            retries++;
         }
 
-        await outbox.SaveChangesAndFlushMessagesAsync(ct);
-        return stalePending.Count + unanswered.Count;
+        if (retries > 0) await outbox.SaveChangesAndFlushMessagesAsync(ct);
+        return retries;
     }
 }
 
 public sealed class ReportReconcilerService(
     IServiceScopeFactory scopes,
     IOptions<ReportingOptions> options,
-    ILogger<ReportReconcilerService> logger) : BackgroundService
+    IHostApplicationLifetime lifetime, ILogger<ReportReconcilerService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var intake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
         var interval = TimeSpan.FromSeconds(options.Value.RedriveIntervalSeconds);
-        while (!stoppingToken.IsCancellationRequested)
+        while (!intake.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(interval, stoppingToken);
+                await Task.Delay(interval, intake.Token);
                 await using var scope = scopes.CreateAsyncScope();
                 var repaired = await scope.ServiceProvider.GetRequiredService<ReportReconciler>()
-                    .RunAsync(DateTime.UtcNow, stoppingToken);
+                    .RunAsync(stoppingToken);
                 if (repaired > 0)
                 {
                     logger.LogWarning("Re-announced {Count} stale reports or thresholds", repaired);
                 }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (intake.IsCancellationRequested)
             {
                 return;
             }

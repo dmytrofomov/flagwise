@@ -1,6 +1,6 @@
 # ADR 0007 · Cloud-agnostic deployment and horizontal scaling
 
-**Proposed.** Scale each service independently using the same tested image on every compatible host. The [current demo](../../terraform/README.md) runs one replica per service on one VM. Its APIs migrate on startup, Accounts seeds users and `/health` checks only the HTTP process.
+**Proposed.** Scale each service independently using the same tested image on every compatible host. The [current demo](../../terraform/README.md) runs one replica per service on one VM. [Migration jobs](../operations.md#upgrade-a-database) run separately. [Health probes and shutdown](../operations.md#health-and-shutdown) follow the lifecycle contract below.
 
 ## Deployment contract
 
@@ -8,13 +8,13 @@
 | --- | --- |
 | Release | Promote one non-root OCI image per service by digest. Keep networking, identity, routing and secret delivery in infrastructure configuration. PostgreSQL and RabbitMQ remain required. Plan data migration separately. |
 | Configuration | Validate .NET options at startup. Inject `ASPNETCORE_HTTP_PORTS`, `ConnectionStrings__Db`, `RabbitMq__*` and assessor settings at runtime. Send structured logs to stdout and telemetry through OTLP. |
-| Initialization | Serialize EF migrations and Wolverine storage setup once per service release using separate privileges. Make demo seeding opt-in and idempotent. Only newly inserted accounts emit events. |
+| Initialization | Separate migration privileges from runtime access and serialize deployments to each database. |
 | Lifecycle | Expose `/health/startup`, `/health/live` and `/health/ready`. Check schema and dependencies for readiness. Keep liveness local. On `SIGTERM`, withdraw readiness, stop accepting work and drain within a deadline. |
 | State | Allow replacement without local files or session affinity. Replicas share their service database and queue, with distinct node IDs. Isolate environments. Persist caller-scoped idempotency keys before retrying HTTP creates. |
 
 ## Background processing
 
-- **Reports.** Claim each overdue report or unanswered threshold with a conditional EF update using database time, status and the observed retry timestamp. The winner enqueues a retry in the same transaction. Rollback must leave the record eligible.
+- **Reports.** [Reconciliation](../../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) rechecks eligibility and the observed timestamp in a conditional EF update. The winner records database time and enqueues the retry in one transaction. Rollback leaves the record eligible.
 - **Moderation.** Keep leases and configuration bindings from [ADR 0002](0002-moderation.md). Scale on the count and age of due PostgreSQL jobs, excluding active leases and delayed retries. Cap provider concurrency, request rate and spend across replicas.
 - **Hosting.** Require background processing even without HTTP traffic. Keep one combined host until measurements justify separate `Api` and `Worker` modes in the same image. Assign consumers, outbox dispatch, reconciliation and assessment explicitly when splitting.
 

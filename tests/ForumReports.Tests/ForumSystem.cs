@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Posts.Api;
 using Reports.Api;
 using Moderation.Api;
@@ -90,6 +91,9 @@ public sealed class ForumSystem : IAsyncDisposable
     public HttpClient Reports { get; }
     public HttpClient Moderation { get; private set; }
 
+    public CancellationToken ModerationStopping =>
+        _moderation.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+
     public async Task RestartModerationAsync(IPostAssessor assessor)
     {
         await _moderation.DisposeAsync();
@@ -99,6 +103,8 @@ public sealed class ForumSystem : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, Type[]> _subscriptions = new();
     public IEnumerable<Type> Subscriptions(string service) => _subscriptions[service];
+
+    public Task SeedAccountsAsync() => AccountsSeed.InsertAsync(_accounts.Services, CancellationToken.None);
 
     public async Task<Guid> CreateUserAsync()
     {
@@ -170,11 +176,10 @@ public sealed class ForumSystem : IAsyncDisposable
         });
     }
 
-    /// <summary>Runs one reconciliation pass in Reports as if the clock showed <paramref name="nowUtc"/>.</summary>
-    public async Task<int> ReconcileAsync(DateTime nowUtc)
+    public async Task<int> ReconcileAsync()
     {
         await using var scope = _reports.Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<ReportReconciler>().RunAsync(nowUtc, CancellationToken.None);
+        return await scope.ServiceProvider.GetRequiredService<ReportReconciler>().RunAsync(CancellationToken.None);
     }
 
     public Task<T> WithReportsDbAsync<T>(Func<ReportsDbContext, Task<T>> query) => WithDbAsync(_reports, query);
@@ -234,6 +239,10 @@ public sealed class ForumSystem : IAsyncDisposable
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
+            var service = typeof(TMarker).Assembly.GetName().Name!.Split('.')[0].ToLowerInvariant();
+            using (var db = TestDatabase.Create(service, connectionString))
+                db.Database.Migrate();
+
             builder.UseSetting("Messaging:Transport", "InMemory");
             builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", "");
             builder.UseSetting("ConnectionStrings:Db", connectionString);
@@ -247,7 +256,7 @@ public sealed class ForumSystem : IAsyncDisposable
                 services.AddSingleton(forum);
                 services.ConfigureWolverine(opts =>
                 {
-                    var service = typeof(TMarker).Assembly.GetName().Name!.Split('.')[0].ToLowerInvariant();
+                    opts.AutoBuildMessageStorageOnStartup = JasperFx.AutoCreate.CreateOrUpdate;
                     opts.OnHandlersDiscovered(handlers =>
                         forum._subscriptions[service] = handlers.MessageTypes.Where(t =>
                             t.Assembly == typeof(UserCreated).Assembly && !ForumTopology.PublishedBy(service).Contains(t)).ToArray());

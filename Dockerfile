@@ -22,4 +22,4 @@ WORKDIR /app
 COPY --from=build /app .
 ENV APP_DLL=${SERVICE}.Api.dll     ASPNETCORE_HTTP_PORTS=8080
 USER app
-ENTRYPOINT ["sh", "-c", "exec dotnet $APP_DLL"]
+ENTRYPOINT ["sh", "-c", "exec dotnet \"$APP_DLL\" \"$@\"", "--"]
