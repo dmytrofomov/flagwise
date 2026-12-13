@@ -760,6 +760,26 @@
           "WolverineFx.RuntimeCompilation": "[7.0.1, )"
         }
       },
+      "moderation.api": {
+        "type": "Project",
+        "dependencies": {
+          "BuildingBlocks": "[1.0.0, )",
+          "Moderation.Core": "[1.0.0, )"
+        }
+      },
+      "moderation.core": {
+        "type": "Project"
+      },
+      "posts.api": {
+        "type": "Project",
+        "dependencies": {
+          "BuildingBlocks": "[1.0.0, )",
+          "Posts.Core": "[1.0.0, )"
+        }
+      },
+      "posts.core": {
+        "type": "Project"
+      },
       "reports.api": {
         "type": "Project",
         "dependencies": {

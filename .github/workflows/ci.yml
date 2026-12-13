@@ -75,7 +75,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 11.0.x
-      - run: dotnet test tests/ForumReports.BrokerTests --configuration Release
+      - run: dotnet test tests/ForumReports.BrokerTests --configuration Release --filter "Category!=Scale"
+      - name: Scale API processes and recover interrupted assessments
+        timeout-minutes: 6
+        run: dotnet test tests/ForumReports.BrokerTests --configuration Release --no-build --filter "Category=Scale"
 
   terraform:
     runs-on: ubuntu-latest

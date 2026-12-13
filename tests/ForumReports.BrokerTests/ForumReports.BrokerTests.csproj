@@ -8,6 +8,8 @@
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <Using Include="Xunit" />
+    <ProjectReference Include="../../src/Services/Posts/Posts.Api/Posts.Api.csproj" />
+    <ProjectReference Include="../../src/Services/Moderation/Moderation.Api/Moderation.Api.csproj" />
     <ProjectReference Include="../../src/Services/Reports/Reports.Api/Reports.Api.csproj" />
     <ProjectReference Include="../../src/Services/Accounts/Accounts.Api/Accounts.Api.csproj" />
   </ItemGroup>

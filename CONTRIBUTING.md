@@ -21,12 +21,19 @@ docker compose up -d --wait postgres rabbitmq
 dotnet restore ForumReports.slnx --locked-mode
 dotnet build ForumReports.slnx --configuration Release --no-restore
 dotnet test ForumReports.slnx --configuration Release --no-build
-dotnet test tests/ForumReports.BrokerTests --configuration Release -p:RestoreLockedMode=true
+dotnet test tests/ForumReports.BrokerTests --configuration Release -p:RestoreLockedMode=true --filter "Category!=Scale"
+dotnet test tests/ForumReports.BrokerTests --configuration Release --no-build --filter "Category=Scale"
 ```
 
 The main suite runs all four APIs in process with Wolverine local queues and a test-only bridge between hosts. The separate broker project exercises real RabbitMQ. Both create and drop isolated PostgreSQL databases. Use a disposable local server. The Compose defaults are `forum` / `forum-local-dev` on `127.0.0.1` with ports `5432` and `5672`. RabbitMQ management listens on `15672`.
 
 Use `docker compose stop` when finished. Compose runs separate [migration jobs](docs/operations.md#upgrade-a-database). Test changes on empty and populated databases. **`docker compose down -v` deletes local volumes and their data.**
+
+### Multi-process scaling
+
+The [scale test](tests/ForumReports.BrokerTests/Scale/ScaleTests.cs) runs the built APIs on ephemeral loopback ports with production Wolverine coordination, isolated databases and a unique RabbitMQ queue prefix. Allow up to eight API processes. A local HTTP stub holds four concurrent assessments. No external model or key is needed.
+
+The test waits for the real 75-second lease after killing one Moderation process. Linux sends SIGTERM to the other retiring processes. Windows stops them forcibly. The test checks correctness under traffic. Capacity and throughput require a separate benchmark.
 
 ### Slow disk checkpoints on Docker Desktop
 

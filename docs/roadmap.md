@@ -1,14 +1,14 @@
 # Roadmap
 
-**Next up — stage 1.** Run the four services in separate processes under load in CI. The stages below set delivery priorities. Offline ML experiments can begin after stage 1 while infrastructure work continues. See [system design](system-design.md) for what runs today.
+**Next up — stage 2.** Measure backlog, retries and inference latency. Offline ML experiments can proceed in parallel. See [system design](system-design.md) for what runs today.
 
 ## 1. Cloud portability and horizontal scaling
 
 - [x] Move EF and Wolverine migrations into separate jobs and make demo seeding opt-in.
 - [x] Test startup, readiness, liveness and graceful shutdown under the [deployment contract](decisions/0007-horizontal-scaling.md).
 - [x] Verify [paired API startup](../tests/ForumReports.Tests/ReplicaStartupTests.cs) before and after migration. Check [concurrent seeding and reconciliation](../tests/ForumReports.BrokerTests/BrokerTests.cs) on shared databases, including a populated Reports upgrade.
-- [ ] Run separate processes in CI with real PostgreSQL, RabbitMQ and production Wolverine coordination. Scale each service 1 → 2 → 1 under traffic. Verify exact counts, one logical threshold and block, and converged projections under duplicate and reordered events.
-- [ ] Verify worker recovery and concurrency with multiple replicas. Split workers from APIs only if measured demand warrants it.
+- [x] [Scale each API 1 → 2 → 1 in CI](../CONTRIBUTING.md#multi-process-scaling) with PostgreSQL, RabbitMQ and production Wolverine coordination. Verify counts, one threshold crossing, one block and projection convergence after replay.
+- [x] Verify concurrent assessments and recovery after losing a worker. Keep the combined host until measurements justify a split.
 
 ## 2. Observability and reliability
 
