@@ -16,7 +16,10 @@ public static class MessagingExtensions
         string connection, string service, params Type[] handlers) where TDbContext : DbContext
     {
         if (!string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+        {
             services.AddForumTelemetry(service);
+            services.AddHostedService<OutboxMonitor<TDbContext>>();
+        }
 
         var useRabbitMq = configuration["Messaging:Transport"] != "InMemory";
         services.AddServiceHealth<TDbContext>(useRabbitMq);

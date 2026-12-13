@@ -5,6 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ForumReports.BrokerTests" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 

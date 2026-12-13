@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Accounts.Api;
 using BuildingBlocks.Contracts;
@@ -20,7 +21,7 @@ using Wolverine.Runtime;
 namespace ForumReports.BrokerTests;
 
 // Every instance has its own queue prefix, service databases and Wolverine stores.
-public sealed class BrokerTests : IAsyncLifetime
+public sealed partial class BrokerTests : IAsyncLifetime
 {
     private readonly RabbitMqOptions _options = BrokerTestSettings.Create();
     private readonly string _accounts = TestPostgres.NewDatabase("broker_accounts");
@@ -144,6 +145,19 @@ public sealed class BrokerTests : IAsyncLifetime
         await first.Services.MigrateAsync<ReportsDbContext>(Ct);
         await Task.WhenAll(first.StartAsync(Ct), second.StartAsync(Ct));
 
+        var redrives = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meter) =>
+        {
+            if (instrument.Name == "reports.redrives") meter.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "kind" && tag.Value is string kind)
+                    redrives.AddOrUpdate(kind, count, (_, current) => current + count);
+        });
+        listener.Start();
         await using (var failed = first.Services.CreateAsyncScope())
         {
             var store = failed.ServiceProvider.GetRequiredService<ReportsDbContext>();
@@ -152,11 +166,14 @@ public sealed class BrokerTests : IAsyncLifetime
                 () => failed.ServiceProvider.GetRequiredService<ReportReconciler>().RunAsync(Ct));
             Assert.Equal("Injected outbox failure", error.Message);
         }
+        Assert.Empty(redrives);
         Assert.Empty(await Runtime(first).Storage.Admin.AllOutgoingAsync());
         await CheckIntervalAsync();
         await db.Reports.ExecuteUpdateAsync(s => s.SetProperty(r => r.LastSubmittedAtUtc, stale), Ct);
         await db.ReportedUserCounters.ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, stale), Ct);
         await CheckIntervalAsync();
+        Assert.Equal(4, redrives["submission"]);
+        Assert.Equal(4, redrives["threshold"]);
 
         async Task CheckIntervalAsync()
         {
@@ -295,15 +312,7 @@ public sealed class BrokerTests : IAsyncLifetime
     {
         var host = await AccountsAsync();
         var queue = Queue("posts");
-        // Only this test's unconsumed queue is constrained.
-        await _channel.QueueDeleteAsync(queue, cancellationToken: Ct);
-        await _channel.QueueDeclareAsync(queue, true, false, false, new Dictionary<string, object?>
-        {
-            ["x-max-length"] = 1,
-            ["x-overflow"] = "reject-publish"
-        }, cancellationToken: Ct);
-        await using var fill = await _connection.CreateChannelAsync(new CreateChannelOptions(true, true), Ct);
-        await fill.BasicPublishAsync("", queue, true, new BasicProperties { Persistent = true }, "full"u8.ToArray(), Ct);
+        await FillQueueAsync(queue);
 
         await using var scope = host.Services.CreateAsyncScope();
         var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<AccountsDbContext>>();
@@ -313,11 +322,37 @@ public sealed class BrokerTests : IAsyncLifetime
         var storage = Runtime(host).Storage.Admin;
         await EventuallyAsync(async () => await _channel.MessageCountAsync(Queue("reports"), Ct) == 1
             && (await storage.FetchCountsAsync()).Outgoing == 1);
+        var samples = new List<double>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meter) =>
+        {
+            if (instrument.Name == "outbox.oldest.age") meter.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<double>((_, value, _, _) => samples.Add(value));
+        listener.Start();
+        var monitor = ActivatorUtilities.CreateInstance<OutboxMonitor<AccountsDbContext>>(scope.ServiceProvider);
+        await monitor.SampleAsync(outbox.DbContext, Ct);
+        Assert.True(Assert.Single(samples) > 0);
         Assert.NotNull(await _channel.BasicGetAsync(queue, true, Ct));
         await EventuallyAsync(async () => (await storage.FetchCountsAsync()).Outgoing == 0);
+        await monitor.SampleAsync(outbox.DbContext, Ct);
+        Assert.Equal(0, samples.Last());
         var delivered = await _channel.BasicGetAsync(queue, true, Ct);
         Assert.NotNull(delivered);
         Assert.Contains(id.ToString(), System.Text.Encoding.UTF8.GetString(delivered.Body.Span));
+    }
+
+    private async Task FillQueueAsync(string queue)
+    {
+        // Only this test's unconsumed queue is constrained.
+        await _channel.QueueDeleteAsync(queue, cancellationToken: Ct);
+        await _channel.QueueDeclareAsync(queue, true, false, false, new Dictionary<string, object?>
+        {
+            ["x-max-length"] = 1,
+            ["x-overflow"] = "reject-publish"
+        }, cancellationToken: Ct);
+        await using var fill = await _connection.CreateChannelAsync(new CreateChannelOptions(true, true), Ct);
+        await fill.BasicPublishAsync("", queue, true, new BasicProperties { Persistent = true }, "full"u8.ToArray(), Ct);
     }
 
     [Fact]
@@ -343,14 +378,14 @@ public sealed class BrokerTests : IAsyncLifetime
     public sealed class Probe
     {
         public int Attempts;
-        public bool Permanent;
+        public Guid? Poison;
     }
 
     public static class FailingHandler
     {
         public static void Handle(UserReportThresholdReached message, Probe probe)
         {
-            if (Interlocked.Increment(ref probe.Attempts) < 3 || probe.Permanent)
+            if (Interlocked.Increment(ref probe.Attempts) < 3 || probe.Poison == message.UserId)
                 throw new InvalidOperationException("Injected failure");
         }
     }
@@ -362,14 +397,22 @@ public sealed class BrokerTests : IAsyncLifetime
     {
         var accounts = await StartAsync<AccountsDbContext>("accounts", _accounts, typeof(FailingHandler));
         var probe = accounts.Services.GetRequiredService<Probe>();
-        probe.Permanent = permanent;
-        await ThresholdAsync(await ReportsAsync(), Guid.NewGuid());
+        var reports = await ReportsAsync();
+        var id = Guid.NewGuid();
+        if (permanent) probe.Poison = id;
+        await ThresholdAsync(reports, id);
         await EventuallyAsync(async () =>
         {
             var counts = await Runtime(accounts).Storage.Admin.FetchCountsAsync();
             return permanent ? counts.DeadLetter == 1 : counts.Handled == 1;
         });
         Assert.Equal(3, probe.Attempts);
+        if (permanent)
+        {
+            await ThresholdAsync(reports, Guid.NewGuid());
+            await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled == 1);
+            Assert.Equal(4, probe.Attempts);
+        }
         Assert.Equal(permanent ? 1 : 0, (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).DeadLetter);
     }
 

@@ -90,8 +90,14 @@ Run [the demo](../demo.ps1) and inspect the fifth accepted report. Follow `repor
 
 | Instrument | Interpretation |
 | --- | --- |
-| `moderation.duration`, `moderation.failures`, `moderation.retries`, `moderation.cache_hits` | Provider or offline duration in seconds, unsuccessful calls, reclaimed attempts and cache reuse |
+| `outbox.oldest.age` | Oldest outstanding Wolverine envelope in seconds, sampled every 15 s. Zero means empty. Use the maximum across replicas sharing a store. |
+| `wolverine.messages.sent`, `wolverine.execution.failure`, `wolverine.dead_letter_queue` | Transport activity, failed executions and isolated messages. A send alone does not establish consumer success. |
+| `reports.redrives` | Committed retries by `kind` (submission or threshold) |
+| `moderation.duration` | Assessor call seconds by `mode` (offline or provider) and `outcome` (success, failure or cancelled), excluding retry scheduling |
+| `moderation.failures`, `moderation.retries`, `moderation.cache_hits` | Failed calls, reclaimed attempts and cache reuse |
 | `reports.pending.age` | Age in seconds of the oldest pending report at reconciliation time |
 | `reports.threshold_to_block` | Seconds from the latest threshold announcement to the Accounts block timestamp, subject to clock skew |
+
+With export enabled, check `AgeSeconds` warnings for stalled outbox delivery (15 s) and pending reports past the retry deadline. Compare with publisher confirms, queue depth and dead letters. A missing sample can indicate a failed query. Check the outbox timestamp column after Wolverine upgrades. Reconciliation logs separate submissions and thresholds. Assessment logs include attempt, duration, outcome, backoff and lease loss. A successful call can still lose its lease.
 
 With export enabled, all explicit Flagwise spans are sampled, including when a parent HTTP request was unsampled. Account for volume when sizing the collector. Keep posts, reasons, credentials and provider bodies out of telemetry. The [worker tests](../tests/ForumReports.Tests/AssessmentJobTests.cs) exercise a slow assessor, restart, stale results and trace continuity without external network access.

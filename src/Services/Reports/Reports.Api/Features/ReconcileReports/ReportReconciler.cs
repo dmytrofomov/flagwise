@@ -7,11 +7,14 @@ using Wolverine.EntityFrameworkCore;
 namespace Reports.Api;
 
 /// <summary>Re-announce stale pending reports and unanswered thresholds.</summary>
-public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, IOptions<ReportingOptions> options)
+public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, IOptions<ReportingOptions> options,
+    ILogger<ReportReconciler> logger)
 {
     private readonly ReportsDbContext db = outbox.DbContext;
     private static readonly System.Diagnostics.Metrics.Histogram<double> PendingAge =
         ForumTelemetry.Meter.CreateHistogram<double>("reports.pending.age", "s");
+    private static readonly System.Diagnostics.Metrics.Counter<long> Redrives =
+        ForumTelemetry.Meter.CreateCounter<long>("reports.redrives");
     private const int BatchSize = 50;
     private readonly ReportingOptions _options = options.Value;
 
@@ -22,6 +25,8 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
             var age = await db.Reports.Where(r => r.Status == ReportStatus.Pending)
                 .MaxAsync(r => (TimeSpan?)(DateTime.UtcNow - r.CreatedAtUtc), ct);
             PendingAge.Record(age?.TotalSeconds ?? 0);
+            if (age?.TotalSeconds >= _options.RedriveAfterSeconds)
+                logger.LogWarning("Oldest pending report is {AgeSeconds} seconds old", age.Value.TotalSeconds);
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -46,6 +51,7 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
             retries++;
         }
 
+        var submissions = retries;
         var unanswered = db.ReportedUserCounters.Where(c => c.DistinctReporters >= _options.BlockThreshold
             && (c.ThresholdAnnouncedAtUtc == null ||
                 c.ThresholdAnnouncedAtUtc < DateTime.UtcNow.AddSeconds(-_options.RedriveAfterSeconds))
@@ -65,7 +71,13 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
             retries++;
         }
 
-        if (retries > 0) await outbox.SaveChangesAndFlushMessagesAsync(ct);
+        if (retries > 0)
+        {
+            await outbox.SaveChangesAndFlushMessagesAsync(ct);
+            Redrives.Add(submissions, new KeyValuePair<string, object?>("kind", "submission"));
+            Redrives.Add(retries - submissions, new KeyValuePair<string, object?>("kind", "threshold"));
+            logger.LogWarning("Re-announced {Submissions} submissions and {Thresholds} thresholds", submissions, retries - submissions);
+        }
         return retries;
     }
 }
@@ -85,12 +97,8 @@ public sealed class ReportReconcilerService(
             {
                 await Task.Delay(interval, intake.Token);
                 await using var scope = scopes.CreateAsyncScope();
-                var repaired = await scope.ServiceProvider.GetRequiredService<ReportReconciler>()
+                await scope.ServiceProvider.GetRequiredService<ReportReconciler>()
                     .RunAsync(stoppingToken);
-                if (repaired > 0)
-                {
-                    logger.LogWarning("Re-announced {Count} stale reports or thresholds", repaired);
-                }
             }
             catch (OperationCanceledException) when (intake.IsCancellationRequested)
             {

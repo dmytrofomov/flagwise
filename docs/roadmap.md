@@ -1,6 +1,6 @@
 # Roadmap
 
-**Next up — stage 2.** Measure backlog, retries and inference latency. Offline ML experiments can proceed in parallel. See [system design](system-design.md) for what runs today.
+**Next up — stage 3.** Prepare private staging and independent service releases. Offline ML experiments can proceed in parallel. See [system design](system-design.md) for what runs today.
 
 ## 1. Cloud portability and horizontal scaling
 
@@ -12,9 +12,9 @@
 
 ## 2. Observability and reliability
 
-- [ ] Extend [OpenTelemetry](operations.md#observe-delivery-and-latency) and structured logs to cover backlog age, outbox delivery, retries and inference.
-- [ ] Fix the workload, seed, duration, assessor and resource limits. Set targets for throughput, p95/p99 latency, errors, verdict and block lag, recovery time, acceptable data loss and cost per thousand reports.
-- [ ] Kill a producer after commit, a consumer before acknowledgement and a worker mid-lease. Verify redelivery, stale-owner rejection, poison message isolation and no lost committed work.
+- [x] Extend [OpenTelemetry](operations.md#observe-delivery-and-latency) and structured logs to cover backlog age, outbox delivery, retries and inference.
+- [x] Fix the [offline workload and targets](../tests/load/README.md) for latency, throughput, errors, recovery and cost.
+- [x] Test [producer and consumer crashes](../tests/ForumReports.BrokerTests/CrashTests.cs), worker lease recovery, stale-owner rejection and poison message isolation. Verify committed work survives.
 
 ## 3. Google Cloud deployment
 

@@ -1,0 +1,45 @@
+x-api: &api
+  cpus: 1
+  mem_limit: 768m
+  environment: &env
+    OTEL_EXPORTER_OTLP_ENDPOINT: ""
+
+services:
+  postgres:
+    ports: !reset []
+    cpus: 2
+    mem_limit: 2g
+  rabbitmq:
+    ports: !reset []
+    cpus: 1
+    mem_limit: 1g
+  accounts-migrate:
+    image: flagwise-accounts:baseline
+  accounts:
+    <<: *api
+    image: flagwise-accounts:baseline
+    ports: !override ["127.0.0.1:15101:8080"]
+  posts-migrate:
+    image: flagwise-posts:baseline
+  posts:
+    <<: *api
+    image: flagwise-posts:baseline
+    ports: !override ["127.0.0.1:15102:8080"]
+  reports-migrate:
+    image: flagwise-reports:baseline
+  reports:
+    <<: *api
+    image: flagwise-reports:baseline
+    ports: !override ["127.0.0.1:15103:8080"]
+  moderation-migrate:
+    image: flagwise-moderation:baseline
+  moderation:
+    <<: *api
+    image: flagwise-moderation:baseline
+    ports: !override ["127.0.0.1:15104:8080"]
+    environment:
+      <<: *env
+      Moderation__Model__BaseUrl: ""
+      Moderation__Model__Model: ""
+      Moderation__Model__ApiKey: ""
+      Moderation__Model__TimeoutSeconds: "15"

@@ -109,12 +109,26 @@ public class AssessmentJobTests
     [Fact]
     public async Task Failed_provider_attempt_is_retried_without_republishing_or_double_counting()
     {
+        var outcomes = new ConcurrentQueue<string>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, meter) =>
+        {
+            if (instrument.Name == "moderation.duration") meter.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<double>((_, _, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "outcome" && tag.Value is string value) outcomes.Enqueue(value);
+        });
+        listener.Start();
         var assessor = new FailOnce();
         await using var forum = new ForumSystem(true, assessor);
         var users = await forum.CreateUsersAsync(2);
         var post = await forum.CreatePostAsync(users[0], ModerationTests.Flood);
         await forum.ReportAsync(users[1], post);
         await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(users[0])).DistinctReporters == 1);
+        Assert.Contains("failure", outcomes);
+        Assert.Contains("success", outcomes);
         Assert.Equal(2, assessor.Calls);
         Assert.Single(forum.Published<ReportSubmitted>());
         Assert.Single(forum.Published<ReportAssessed>());

@@ -66,25 +66,38 @@ internal sealed class AssessmentWorker(
             ForumTelemetry.Parent(parent));
 
         // No open database transaction or row lock during provider I/O.
-        var start = Stopwatch.GetTimestamp();
+        var mode = assessor is OfflineAssessor ? "offline" : "provider";
+        var outcome = "cancelled";
+        activity?.SetTag("assessment.mode", mode);
+        activity?.SetTag("assessment.attempt", job.Attempts);
+        var elapsed = Stopwatch.StartNew();
         Assessment answer;
         try
         {
             answer = await assessor.AssessAsync(content!, ct);
+            outcome = "success";
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            elapsed.Stop();
+            outcome = "failure";
             Failures.Add(1);
             activity?.SetStatus(ActivityStatusCode.Error);
-            logger.LogWarning("Assessment attempt {Attempt} failed ({Kind})", job.Attempts, ex.GetType().Name);
+            activity?.SetTag("error.type", ex.GetType().Name);
             var delay = TimeSpan.FromSeconds(Math.Min(60, 1 << Math.Min(job.Attempts, 6)));
-            if (await db.ScheduleRetryAsync(job, delay, ct) == 0)
-                activity?.SetTag("moderation.lease_lost", true);
+            var scheduled = await db.ScheduleRetryAsync(job, delay, ct) != 0;
+            if (!scheduled) activity?.SetTag("moderation.lease_lost", true);
+            logger.LogWarning("Assessment attempt {Attempt} failed ({Kind}), retry scheduled {Scheduled}, backoff {DelaySeconds}s",
+                job.Attempts, ex.GetType().Name, scheduled, delay.TotalSeconds);
             return;
         }
         finally
         {
-            Duration.Record(Stopwatch.GetElapsedTime(start).TotalSeconds);
+            var seconds = elapsed.Elapsed.TotalSeconds;
+            activity?.SetTag("assessment.outcome", outcome);
+            Duration.Record(seconds, new("mode", mode), new("outcome", outcome));
+            logger.LogInformation("Assessment {Mode} attempt {Attempt} finished with {Outcome} in {DurationSeconds}s",
+                mode, job.Attempts, outcome, seconds);
         }
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -93,6 +106,7 @@ internal sealed class AssessmentWorker(
         if (owned == 0)
         {
             activity?.SetTag("moderation.lease_lost", true);
+            logger.LogWarning("Discarded assessment attempt {Attempt} after lease loss", job.Attempts);
             return;
         }
 
