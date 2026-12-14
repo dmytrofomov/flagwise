@@ -1,4 +1,5 @@
 x-api: &api
+  scale: ${REPLICAS:-1}
   cpus: 1
   mem_limit: 768m
   environment: &env
@@ -18,25 +19,25 @@ services:
   accounts:
     <<: *api
     image: flagwise-accounts:baseline
-    ports: !override ["127.0.0.1:15101:8080"]
+    ports: !override ["127.0.0.1:15111-15112:8080"]
   posts-migrate:
     image: flagwise-posts:baseline
   posts:
     <<: *api
     image: flagwise-posts:baseline
-    ports: !override ["127.0.0.1:15102:8080"]
+    ports: !override ["127.0.0.1:15121-15122:8080"]
   reports-migrate:
     image: flagwise-reports:baseline
   reports:
     <<: *api
     image: flagwise-reports:baseline
-    ports: !override ["127.0.0.1:15103:8080"]
+    ports: !override ["127.0.0.1:15131-15132:8080"]
   moderation-migrate:
     image: flagwise-moderation:baseline
   moderation:
     <<: *api
     image: flagwise-moderation:baseline
-    ports: !override ["127.0.0.1:15104:8080"]
+    ports: !override ["127.0.0.1:15141-15142:8080"]
     environment:
       <<: *env
       Moderation__Model__BaseUrl: ""

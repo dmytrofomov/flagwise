@@ -21,9 +21,19 @@ variable "name_prefix" {
   default     = "forum-reports"
 }
 
-variable "image_tag" {
-  description = "Tag of the four service images in Artifact Registry. CI passes the commit SHA."
-  type        = string
+variable "image_digests" {
+  description = "Immutable service revisions. Only registry bootstrap can omit the manifest."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = length(var.image_digests) == 0 || (
+      toset(keys(var.image_digests)) == toset(["accounts", "posts", "reports", "moderation"]) &&
+      alltrue([for digest in values(var.image_digests) : can(regex("^sha256:[0-9a-f]{64}$", digest))])
+    )
+    error_message = "Supply exactly one sha256 digest per API."
+  }
 }
 
 variable "machine_type" {
@@ -36,16 +46,6 @@ variable "data_disk_size_gb" {
   description = "Persistent disk for the PostgreSQL and RabbitMQ data. It outlives the VM."
   type        = number
   default     = 10
-}
-
-variable "allowed_source_ranges" {
-  description = <<-EOT
-    CIDR ranges that may reach the service ports 5101-5104 directly. Empty by default:
-    the services trust the X-User-Id and X-Role headers, so open them only to addresses you control.
-    Without it, reach them through an IAP tunnel (see the iap_tunnel_commands output).
-  EOT
-  type        = list(string)
-  default     = []
 }
 
 variable "moderation_base_url" {

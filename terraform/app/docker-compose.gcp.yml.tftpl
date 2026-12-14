@@ -62,7 +62,7 @@ services:
 
   accounts-migrate:
     <<: *migration
-    image: &accounts-image ${registry}/accounts:${image_tag}
+    image: &accounts-image ${registry}/accounts@${image_digests.accounts}
     environment:
       ConnectionStrings__Db: &accounts-db Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
 
@@ -85,7 +85,7 @@ services:
 
   posts-migrate:
     <<: *migration
-    image: &posts-image ${registry}/posts:${image_tag}
+    image: &posts-image ${registry}/posts@${image_digests.posts}
     environment:
       ConnectionStrings__Db: &posts-db Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
 
@@ -108,7 +108,7 @@ services:
 
   reports-migrate:
     <<: *migration
-    image: &reports-image ${registry}/reports:${image_tag}
+    image: &reports-image ${registry}/reports@${image_digests.reports}
     environment:
       ConnectionStrings__Db: &reports-db Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
 
@@ -133,7 +133,7 @@ services:
 
   moderation-migrate:
     <<: *migration
-    image: &moderation-image ${registry}/moderation:${image_tag}
+    image: &moderation-image ${registry}/moderation@${image_digests.moderation}
     environment:
       ConnectionStrings__Db: &moderation-db Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
 
@@ -151,8 +151,8 @@ services:
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
-      Moderation__Model__BaseUrl: "${moderation_base_url}"
-      Moderation__Model__Model: "${moderation_model}"
+      Moderation__Model__BaseUrl: ${jsonencode(moderation_base_url)}
+      Moderation__Model__Model: ${jsonencode(moderation_model)}
       Moderation__Model__ApiKey: $${MODERATION_API_KEY}
       Moderation__Model__TimeoutSeconds: "${moderation_timeout_seconds}"
     ports:

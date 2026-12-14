@@ -109,8 +109,8 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repository" = "assertion.repository"
     "attribute.ref"        = "assertion.ref"
   }
-  # Tokens from any other repository or branch are refused before impersonation is considered.
-  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.ref == \"refs/heads/${var.deploy_branch}\""
+  # Bind impersonation to the staging workflow on the deployment branch.
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.ref == \"refs/heads/${var.deploy_branch}\" && assertion.workflow_ref == \"${var.github_repository}/.github/workflows/deploy.yml@refs/heads/${var.deploy_branch}\" && assertion.environment == \"staging\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

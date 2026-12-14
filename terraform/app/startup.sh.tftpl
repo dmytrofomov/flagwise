@@ -2,6 +2,9 @@
 # VM start-up script, rendered by Terraform. Runs on every boot and on every deploy
 # (sudo google_metadata_script_runner startup), so each step must be safe to repeat.
 set -euo pipefail
+# Serialize first boot and the release runner.
+exec 9>/run/forum-reports-startup.lock
+flock -w 600 9
 
 APP_DIR=/opt/forum-reports
 DATA_DIR=/mnt/data
@@ -74,6 +77,4 @@ chmod 755 "$APP_DIR/initdb/init-databases.sh"
 
 # 6. Start or update. Only containers whose image or settings changed are recreated.
 cd "$APP_DIR"
-docker compose pull --quiet
-docker compose up -d --remove-orphans
-docker image prune -f >/dev/null
+docker compose up -d --pull missing --remove-orphans

@@ -2,19 +2,14 @@ output "vm_name" {
   value = google_compute_instance.this.name
 }
 
-output "external_ip" {
-  description = "Services answer here on 5101-5104 only from allowed_source_ranges."
-  value       = google_compute_address.this.address
-}
-
 output "registry" {
   description = "Push images as <registry>/<service>:<tag>, service in lower case."
   value       = local.registry
 }
 
-output "image_tag" {
-  description = "Tag currently deployed; pass it back as -var image_tag=... for a local plan."
-  value       = var.image_tag
+output "image_digests" {
+  description = "Desired revisions. Verify against running containers after apply."
+  value       = var.image_digests
 }
 
 output "redeploy_command" {

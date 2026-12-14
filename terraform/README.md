@@ -4,7 +4,7 @@ The optional [deployment workflow](../.github/workflows/deploy.yml) runs the fou
 
 For future multi-replica deployments, see [ADR 0007](../docs/decisions/0007-horizontal-scaling.md).
 
-Keep the APIs private. Anyone able to reach them can supply an identity or support role. The default firewall permits access through IAP.
+Keep the APIs private. Anyone able to reach them can supply an identity or support role. The VM has an external IP for egress. The only configured ingress is IAP for SSH and the four API ports. This is a single-zone synthetic staging stack.
 
 ## Layout
 
@@ -13,7 +13,7 @@ Keep the APIs private. Anyone able to reach them can supply an identity or suppo
 | `bootstrap/` | APIs, state bucket, VM and deployer service accounts, keyless GitHub login (Workload Identity Federation) | Project administrator, once | Local file, git-ignored |
 | `app/` | Artifact Registry, secrets, network and firewall, static IP, data disk with snapshots, VM | GitHub Actions (or you) | GCS bucket from `bootstrap/` |
 
-The split keeps IAM out of CI's reach: the deployer can change the workload, not its own rights.
+Bootstrap owns project IAM. The deployer has broad compute, registry and secret privileges. Use a dedicated project and protect the GitHub staging environment.
 
 ## One-time setup
 
@@ -34,7 +34,7 @@ Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/instal
    terraform apply
    ```
 
-3. In the GitHub repository, under Settings, Secrets and variables, Actions, **Variables**, add:
+3. Create a GitHub environment named `staging`, restrict deployment to `main` and configure reviewers. Set these GitHub Actions repository variables.
 
    | Variable | Value |
    |---|---|
@@ -44,28 +44,26 @@ Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/instal
    | `GCP_WIF_PROVIDER` | `terraform output -raw workload_identity_provider` |
    | `GCP_DEPLOYER_SA` | `terraform output -raw deployer_service_account` |
    | `TF_STATE_BUCKET` | `terraform output -raw state_bucket` |
-   | `GCP_ALLOWED_SOURCE_RANGES` | optional, JSON list such as `["203.0.113.10/32"]` |
-   | `MODERATION_BASE_URL`, `MODERATION_MODEL` | optional, for a real model |
 
-   None of these is secret, and no service-account key is created.
-
-4. Start offline. After the first deployment, optionally add a version of `forum-reports-moderation-api-key` in Secret Manager, configure the model variables and redeploy. [Drain pending jobs](../docs/operations.md#inference-and-recovery) before changing providers.
+4. Protect the deployment workflow on `main`. Workload Identity Federation checks the repository, ref, workflow and environment. The workflow uses offline moderation. Keep sample data synthetic.
 
 ## Deploy
 
-The workflow applies changes automatically once triggered. Review repository and branch restrictions, deployer permissions and the Terraform plan first. After deployment, verify readiness and image revisions on all four APIs. Run a synthetic report through blocking and repeat after redeployment and a VM restart.
+Dispatch **Deploy to Google Cloud** on `main`. Select `all` for the first release. For later releases, select the API to rebuild. A run applies the full Terraform configuration, so review unrelated configuration changes before dispatch. Runs are serialized.
 
-Run **Deploy to Google Cloud** from the Actions tab on `main`. It builds the four images, tags
-them with the commit SHA, pushes them, applies `app/` with that tag, re-runs the VM start-up
-script over SSH through IAP and checks `/health/ready` on all four services. Compose gates each API on its [migration job](../docs/operations.md#upgrade-a-database). Demo accounts are opt-in.
+1. Read the previous digest map from state. Bootstrap Artifact Registry if needed. Build and push only selected services. Save `previous.json` and `release.json` in the `staging-revisions` artifact.
+2. Run the exact images and matching migration jobs in a disposable Compose project. Verify running revisions, [the report-to-block flow](../demo.ps1), broker recovery and [database restore](../tests/deployment/recovery.py).
+3. Apply the saved plan. Run VM startup over IAP, compare all four running image references, check startup, liveness and readiness, then repeat the synthetic flow over IAP. It creates persistent synthetic records.
 
-Only `main` can deploy: the identity provider refuses tokens from other branches and repositories.
+A Terraform output describes desired state. A failed post-deployment check requires investigation before another release. On first provisioning, verify reboot recovery separately by repeating the checks after a controlled VM restart.
+
+### Roll back one API
+
+Check [schema and event compatibility](../docs/operations.md#upgrade-a-database). Find the last verified digest for that service in a successful run's `release.json`. Dispatch the same workflow with that service and its full `sha256:…` digest. The workflow skips the build and repeats verification. Keep other services pinned. This does not undo migrations, data writes or infrastructure changes. If incompatible, deploy a forward fix.
 
 ## Use it
 
-The service ports are closed to the internet by default, because the services trust the
-`X-User-Id` and `X-Role` headers. Reach them through IAP tunnels, which map them to the same
-local ports as `docker compose`:
+Use the generated IAP commands to forward local ports 5101–5104.
 
 ```
 cd terraform/app
@@ -81,8 +79,6 @@ gcloud compute ssh forum-reports --project PROJECT_ID --zone europe-central2-a -
 The management user is `forum`. The password is in Secret Manager (`forum-reports-rabbitmq-password`). PostgreSQL is
 not exposed; open `psql` on the VM with `sudo docker compose -f /opt/forum-reports/docker-compose.yml exec postgres psql -U forum`.
 
-Leave `GCP_ALLOWED_SOURCE_RANGES` unset for private access. Enabling direct access exposes the APIs over HTTP to the specified ranges.
-
 ## Run Terraform locally
 
 After the first deployment, copy [the app variables](app/terraform.tfvars.example) to `terraform/app/terraform.tfvars` and match the workflow settings. In Bash, set `TF_STATE_BUCKET` to the bootstrap output and run from the repository root.
@@ -90,7 +86,8 @@ After the first deployment, copy [the app variables](app/terraform.tfvars.exampl
 ```sh
 cd terraform/app
 terraform init -backend-config="bucket=$TF_STATE_BUCKET"
-terraform plan -var="image_tag=$(terraform output -raw image_tag)"
+export TF_VAR_image_digests="$(terraform output -json image_digests)"
+terraform plan
 ```
 
 ## Operating notes
@@ -98,5 +95,5 @@ terraform plan -var="image_tag=$(terraform output -raw image_tag)"
 - Inspect startup with `sudo journalctl -u google-startup-scripts`. For service logs use `sudo docker compose -f /opt/forum-reports/docker-compose.yml logs -f reports` on the VM.
 - PostgreSQL and RabbitMQ store data under `/mnt/data`. The disk has daily snapshots with seven-day retention. Test recovery before relying on them.
 - Changing a secret alone does not rotate existing database or broker accounts. Coordinate changes in PostgreSQL or RabbitMQ with Secret Manager and the consuming services. Preserve queues and verify delivery after rotation.
-- Before rollback, check [schema and message compatibility](../docs/operations.md). Deploy a compatible earlier `image_tag` and run the `redeploy_command` output.
+- Tagged revisions are retained. Review storage costs and prune only versions outside the deployed and rollback sets.
 - Terraform protects the data disk with `prevent_destroy`. Review the destroy plan, back up data and decide what to retain before teardown. Remove application resources before bootstrap resources. Check retained disks, snapshots and state buckets for ongoing charges.

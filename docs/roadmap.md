@@ -1,6 +1,6 @@
 # Roadmap
 
-**Next up — stage 3.** Prepare private staging and independent service releases. Offline ML experiments can proceed in parallel. See [system design](system-design.md) for what runs today.
+**Next up — stage 3.** Provision a dedicated billing-enabled Google Cloud project and verify private staging. Offline ML experiments can proceed in parallel. See [system design](system-design.md) for what runs today.
 
 ## 1. Cloud portability and horizontal scaling
 
@@ -18,9 +18,11 @@
 
 ## 3. Google Cloud deployment
 
-- [ ] Adapt Terraform and CI/CD for independent service releases. Use the same image digests on Compose and private Google Cloud staging. Automate [post-deployment checks](../terraform/README.md#deploy) and rehearse binary rollback.
-- [ ] Test fixed replicas before autoscaling. Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss, broker disruption and database failover. Rehearse restore.
-- [ ] Publish capacity, cost and the first bottleneck per replica count. If targets fail, return to known-safe fixed capacity and limit admission. Record recovery steps in [operations](operations.md).
+- [x] Prepare [independent releases](../terraform/README.md#deploy) and post-deployment checks. Rehearse digest promotion and binary rollback locally.
+- [x] Compare fixed one- and two-replica [burst runs](../tests/load/README.md). Exercise local broker interruption and restore all four service databases into disposable copies.
+- [ ] Verify image parity, IAP, rollout, reboot and rollback on private staging. Repeat [recovery drills](operations.md#staging-recovery) with the persistent disk and broker.
+- [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
+- [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 
 ## 4. ML development
 

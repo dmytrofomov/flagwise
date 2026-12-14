@@ -82,6 +82,14 @@ GROUP BY "ConfigurationId";
 
 Before a model, endpoint, prompt, rules or policy switch, pause incoming reports and drain both the broker queue and `Jobs`. A startup check rejects pending jobs from another configuration. Restore the original image and settings to finish them. Credentials and timeouts can rotate independently. Pin model snapshots because the fingerprint cannot detect a provider changing a moving alias.
 
+## Staging recovery
+
+If a release misses the [load gates](../tests/load/README.md), stop promotion. Withdraw unhealthy instances and limit new submissions at ingress. Return to the last verified fixed capacity and [compatible revisions](../terraform/README.md#roll-back-one-api). The single VM has no automatic admission control. Suspend synthetic traffic there while recovering.
+
+For a broker outage, expect readiness to fail while liveness stays healthy. Restore the broker and verify the oldest outbox age returns to zero, pending reports drain and projections agree before resuming traffic.
+
+For a lost disk or zone, isolate the failed stack before restoring. Attach a snapshot clone to an isolated recovery VM with no production routes. Verify all four databases, Wolverine envelopes, persisted queues, sample verdicts and block projections. Record the last recovered commit and elapsed time before switching traffic. Daily snapshots alone cannot guarantee zero loss.
+
 ## Observe delivery and latency
 
 Export is disabled by default. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to a trusted OTLP/gRPC collector reachable from the containers and recreate the APIs. Use TLS outside an isolated network. The stack does not provision a collector. Services use the names `flagwise.accounts`, `flagwise.posts`, `flagwise.reports` and `flagwise.moderation`.

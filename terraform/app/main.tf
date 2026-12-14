@@ -5,8 +5,16 @@ locals {
   registry      = "${local.registry_host}/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
   network_tag   = var.name_prefix
   service_ports = ["5101", "5102", "5103", "5104"]
-  # Google's IAP TCP-forwarding range; the only way in when allowed_source_ranges is empty.
+  # Only IAP TCP forwarding can reach the VM.
   iap_range = "35.235.240.0/20"
+
+  compose = length(var.image_digests) == 0 ? "" : templatefile("${path.module}/docker-compose.gcp.yml.tftpl", {
+    registry                   = local.registry
+    image_digests              = var.image_digests
+    moderation_base_url        = var.moderation_base_url
+    moderation_model           = var.moderation_model
+    moderation_timeout_seconds = var.moderation_timeout_seconds
+  })
 }
 
 data "google_service_account" "vm" {
@@ -33,8 +41,8 @@ resource "google_artifact_registry_repository" "images" {
     id     = "delete-old"
     action = "DELETE"
     condition {
-      tag_state  = "ANY"
-      older_than = "2592000s" # 30 days; the keep-recent policy wins for the last 10.
+      tag_state  = "UNTAGGED"
+      older_than = "2592000s" # Retain tagged releases for restarts and rollback.
     }
   }
 }
@@ -129,21 +137,7 @@ resource "google_compute_firewall" "iap" {
 
   allow {
     protocol = "tcp"
-    ports    = concat(["22", "15672"], local.service_ports)
-  }
-}
-
-resource "google_compute_firewall" "services" {
-  count         = length(var.allowed_source_ranges) > 0 ? 1 : 0
-  name          = "${var.name_prefix}-allow-services"
-  network       = google_compute_network.this.id
-  direction     = "INGRESS"
-  source_ranges = var.allowed_source_ranges
-  target_tags   = [local.network_tag]
-
-  allow {
-    protocol = "tcp"
-    ports    = local.service_ports
+    ports    = concat(["22"], local.service_ports)
   }
 }
 
@@ -232,8 +226,13 @@ resource "google_compute_instance" "this" {
     enable_integrity_monitoring = true
   }
 
-  # Changing metadata updates the VM in place. A deploy changes image_tag here, then re-runs
-  # the script over SSH (see the redeploy_command output); it also runs on every boot.
+  lifecycle {
+    precondition {
+      condition     = length(var.image_digests) == 4
+      error_message = "A complete release manifest is required before provisioning the VM."
+    }
+  }
+
   metadata = {
     enable-oslogin = "TRUE"
     startup-script = templatefile("${path.module}/startup.sh.tftpl", {
@@ -243,13 +242,7 @@ resource "google_compute_instance" "this" {
       db_passwords_secret = google_secret_manager_secret.db_passwords.secret_id
       init_databases_b64  = filebase64("${path.module}/../../docker/postgres/init-databases.sh")
       moderation_secret   = google_secret_manager_secret.moderation_api_key.secret_id
-      compose_b64 = base64encode(templatefile("${path.module}/docker-compose.gcp.yml.tftpl", {
-        registry                   = local.registry
-        image_tag                  = var.image_tag
-        moderation_base_url        = var.moderation_base_url
-        moderation_model           = var.moderation_model
-        moderation_timeout_seconds = var.moderation_timeout_seconds
-      }))
+      compose_b64         = base64encode(local.compose)
     })
   }
 

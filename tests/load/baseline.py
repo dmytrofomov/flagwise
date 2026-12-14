@@ -1,6 +1,9 @@
 """Fixed local, offline report-to-block workload. Run against tests/load/compose.yml."""
 
+import argparse
+import itertools
 import json
+import os
 import math
 import random
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +12,12 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 SEED, WARMUP, DURATION = 4242, 10, 60
+REPLICAS = int(os.getenv("REPLICAS", "1"))
+if REPLICAS not in (1, 2):
+    raise ValueError("Set REPLICAS to 1 or 2")
+PORTS = {service: tuple(15100 + 10 * service + replica for replica in range(1, REPLICAS + 1))
+         for service in range(1, 5)}
+ROUTES = {service: itertools.cycle(ports) for service, ports in PORTS.items()}
 FLOOD = " ".join(["https://example.org"] * 3)
 
 
@@ -17,7 +26,7 @@ def api(service, path, body=None, user=None):
     if user:
         headers["X-User-Id"] = user
     data = json.dumps(body).encode() if body else None
-    request = Request(f"http://127.0.0.1:1510{service}/{path}", data, headers)
+    request = Request(f"http://127.0.0.1:{next(ROUTES[service])}/{path}", data, headers)
     with urlopen(request, timeout=5) as response:
         if response.status != (201 if body else 200):
             raise RuntimeError(f"{path} returned {response.status}")
@@ -33,9 +42,9 @@ def wait(read, timeout=15):
     raise TimeoutError(f"Condition unmet after {timeout} seconds")
 
 
-def ready(service):
+def ready(port):
     try:
-        with urlopen(f"http://127.0.0.1:1510{service}/health/ready", timeout=2) as response:
+        with urlopen(f"http://127.0.0.1:{port}/health/ready", timeout=2) as response:
             return response.status == 200
     except OSError:
         return False
@@ -75,12 +84,12 @@ def submit(due, author, post, reporter, fifth):
     return accepted, verdict, block
 
 
-def run(rows, duration):
+def run(rows, duration, burst):
     start = monotonic()
     pending = []
     with ThreadPoolExecutor(max_workers=32) as pool:
         for index, row in enumerate(rows):
-            due = start + index / 5
+            due = start + (index // 25 * 5 if burst else index / 5)
             sleep(max(0, due - monotonic()))
             pending.append((due, pool.submit(submit, due, *row)))
 
@@ -108,10 +117,13 @@ def run(rows, duration):
 
 
 if __name__ == "__main__":
-    wait(lambda: all(ready(i) for i in range(1, 5)), timeout=60)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--burst", action="store_true", help="Submit 25 reports together every five seconds")
+    args = parser.parse_args()
+    wait(lambda: all(ready(port) for ports in PORTS.values() for port in ports), timeout=60)
     workload = list(prepare())
-    run(workload[:5 * WARMUP], WARMUP)
-    metrics = run(workload[5 * WARMUP:], DURATION)
+    run(workload[:5 * WARMUP], WARMUP, args.burst)
+    metrics = run(workload[5 * WARMUP:], DURATION, args.burst)
     print(json.dumps(metrics, indent=2))
     if (metrics["reports_per_second"] < 4.9 or metrics["p95_ms"] > 250 or metrics["p99_ms"] > 500
             or metrics["verdict_p99_ms"] > 2000 or metrics["block_p99_ms"] > 3000):

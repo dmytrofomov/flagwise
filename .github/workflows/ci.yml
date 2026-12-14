@@ -94,3 +94,5 @@ jobs:
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done
+      - run: terraform -chdir=terraform/app test
+      - run: python3 -m unittest discover -s tests/deployment

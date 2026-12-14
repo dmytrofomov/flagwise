@@ -3,6 +3,4 @@
 project_id = "your-gcp-project-id"
 # region   = "europe-central2"
 # zone     = "europe-central2-a"
-# allowed_source_ranges = ["203.0.113.10/32"]
-# moderation_base_url   = "https://model-provider.example/v1"
-# moderation_model      = "your-model"
+# Leave model options unset to match the offline staging workflow.
