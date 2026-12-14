@@ -129,6 +129,36 @@ public class ReconcilerTests
         Assert.Single(forum.Published<UserBlocked>());
     }
 
+    // Posts and Reports dead-lettered UserBlocked. Reports still sees an unanswered threshold and asks again.
+    [Fact]
+    public async Task Lost_block_event_is_republished_with_the_original_time()
+    {
+        await using var forum = new ForumSystem();
+        var user = await forum.CreateUserAsync();
+        await forum.DeliverAsync(new UserReportThresholdReached(user, 5));
+        await forum.WaitUntilBlockedEverywhereAsync(user);
+        await forum.WaitUntilQuietAsync();
+        var blockedAt = (await forum.GetUserAsync(user)).BlockedAtUtc;
+        await forum.WithReportsDbAsync(async db =>
+        {
+            db.ReportedUserCounters.Add(new ReportedUserCounter { UserId = user, DistinctReporters = 5, ThresholdAnnouncedAtUtc = LongAgo });
+            await db.SaveChangesAsync();
+            return await db.BlockedUsers.Where(b => b.UserId == user).ExecuteDeleteAsync();
+        });
+        await forum.WithPostsDbAsync(db => db.BlockedAuthors.Where(b => b.UserId == user).ExecuteDeleteAsync());
+
+        Assert.Equal(1, await forum.ReconcileAsync());
+
+        await forum.WaitUntilBlockedEverywhereAsync(user);
+        Assert.Equal(blockedAt, await forum.WithPostsDbAsync(db => db.BlockedAuthors.Where(b => b.UserId == user)
+            .Select(b => (DateTime?)b.BlockedAtUtc).SingleAsync()));
+        Assert.Equal(blockedAt, (await forum.GetUserAsync(user)).BlockedAtUtc);
+        // Once Reports knows the block, the threshold is no longer unanswered.
+        await forum.WithReportsDbAsync(db => db.ReportedUserCounters
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ThresholdAnnouncedAtUtc, LongAgo)));
+        Assert.Equal(0, await forum.ReconcileAsync());
+    }
+
     private static Task<int> AddPendingReportAsync(
         ForumSystem forum, Guid reportId, Guid reportedUser, Guid post, DateTime createdAtUtc, Guid? reporter = null) =>
         forum.WithReportsDbAsync(async db =>

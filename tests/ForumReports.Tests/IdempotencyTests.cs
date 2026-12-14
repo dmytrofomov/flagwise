@@ -24,7 +24,7 @@ public class IdempotencyTests
     }
 
     [Fact]
-    public async Task Overlapping_and_repeated_threshold_deliveries_emit_one_block()
+    public async Task Overlapping_and_repeated_threshold_deliveries_block_once_and_repeat_the_original_event()
     {
         await using var forum = new ForumSystem();
         var id = await forum.CreateUserAsync();
@@ -32,7 +32,13 @@ public class IdempotencyTests
         await OverlapAsync(() => forum.DeliverAsync(envelope));
         await forum.DeliverAsync(envelope);
         await forum.WaitUntilBlockedEverywhereAsync(id);
-        Assert.Single(forum.Published<UserBlocked>());
+        await forum.WaitUntilQuietAsync();
+        var blockedAt = (await forum.GetUserAsync(id)).BlockedAtUtc;
+        Assert.NotNull(blockedAt);
+        // Each delivery after the first repeats the same event, so projections stay identical.
+        Assert.All(forum.Published<UserBlocked>(), e => Assert.Equal(new UserBlocked(id, blockedAt.Value), e));
+        Assert.Equal(blockedAt, await forum.WithPostsDbAsync(db => db.BlockedAuthors.Where(b => b.UserId == id)
+            .Select(b => (DateTime?)b.BlockedAtUtc).SingleAsync()));
     }
 
     [Fact]
@@ -41,7 +47,7 @@ public class IdempotencyTests
         await using var forum = new ForumSystem();
         var id = Guid.NewGuid();
         var envelope = new UserReportThresholdReached(id, 5);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => forum.DeliverAsync(envelope));
+        await Assert.ThrowsAsync<BuildingBlocks.Messaging.MessageRejectedException>(() => forum.DeliverAsync(envelope));
         Assert.Empty(forum.Published<UserBlocked>());
         await forum.WithAccountsDbAsync(async db =>
         {

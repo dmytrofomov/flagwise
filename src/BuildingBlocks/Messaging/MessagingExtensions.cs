@@ -30,6 +30,7 @@ public static class MessagingExtensions
         }
 
         var useRabbitMq = configuration["Messaging:Transport"] != "InMemory";
+        var retry = MessageRetryOptions.From(configuration);
         services.AddServiceHealth<TDbContext>(useRabbitMq);
         services.AddDbContext<TDbContext>(options => options.UseNpgsql(connection));
         services.AddWolverine(opts =>
@@ -48,8 +49,7 @@ public static class MessagingExtensions
             // Envelopes written inside EF transactions still go through the EF connection.
             opts.PersistMessagesWithPostgresql(DurabilityConnection(configuration, connection), "wolverine");
             opts.UseEntityFrameworkCoreTransactions();
-            opts.OnException<Exception>().RetryWithCooldown(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(500))
-                .Then.MoveToErrorQueue();
+            retry.Apply(opts);
 
             if (!useRabbitMq)
             {

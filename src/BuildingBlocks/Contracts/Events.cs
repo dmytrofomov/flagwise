@@ -11,7 +11,8 @@ public record ReportSubmitted(Guid ReportId, Guid ReporterId, Guid ReportedUserI
 public record ReportAssessed(Guid ReportId, Guid ReportedUserId, string Verdict, string? RuleId,
     string Explanation, string Assessor, string RulesVersion);
 
-// Reports may repeat this request until it observes the block.
+// Reports may repeat this request until it observes the block. Accounts answers each repeat with UserBlocked.
 public record UserReportThresholdReached(Guid UserId, int DistinctReporters);
 
+// Can repeat, always with the original time in whole microseconds.
 public record UserBlocked(Guid UserId, DateTime BlockedAtUtc);

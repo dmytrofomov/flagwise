@@ -51,6 +51,10 @@ public sealed partial class BrokerTests : IAsyncLifetime
         builder.Configuration["RabbitMq:User"] = _options.User;
         builder.Configuration["RabbitMq:Password"] = _options.Password;
         builder.Configuration["RabbitMq:QueuePrefix"] = _options.QueuePrefix;
+        // Short delays with the production shape: two inline retries, then three scheduled ones.
+        foreach (var (kind, count, delay) in new[] { ("Inline", 2, "00:00:00.01"), ("Transient", 3, "00:00:00.2"), ("NotReady", 3, "00:00:00.2") })
+            for (var i = 0; i < count; i++)
+                builder.Configuration[$"Messaging:Retry:{kind}:{i}"] = delay;
         builder.Services.AddSingleton(new Probe());
         builder.Services.AddMessaging<T>(builder.Configuration, connection, service, handlers);
         if (typeof(T) == typeof(ReportsDbContext)) builder.Services.AddScoped<ReportReconciler>();
@@ -60,6 +64,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
             {
                 opts.Durability.Mode = DurabilityMode.Solo;
                 opts.Durability.OrphanedMessageSweepPollingTime = TimeSpan.FromMilliseconds(250);
+                opts.Durability.ScheduledJobPollingTime = TimeSpan.FromMilliseconds(100);
             });
         }
         var host = builder.Build();
@@ -375,9 +380,13 @@ public sealed partial class BrokerTests : IAsyncLifetime
         Assert.Equal(1u, await _channel.MessageCountAsync(Queue("reports"), Ct));
     }
 
+    public enum Failure { Unknown, Transient, NotReady, Rejected }
+
     public sealed class Probe
     {
         public int Attempts;
+        public int Failures;
+        public Failure Kind;
         public Guid? Poison;
     }
 
@@ -385,35 +394,53 @@ public sealed partial class BrokerTests : IAsyncLifetime
     {
         public static void Handle(UserReportThresholdReached message, Probe probe)
         {
-            if (Interlocked.Increment(ref probe.Attempts) < 3 || probe.Poison == message.UserId)
-                throw new InvalidOperationException("Injected failure");
+            if (Interlocked.Increment(ref probe.Attempts) > probe.Failures && probe.Poison != message.UserId) return;
+            throw probe.Kind switch
+            {
+                Failure.Transient => new Npgsql.PostgresException("injected", "FATAL", "FATAL", Npgsql.PostgresErrorCodes.AdminShutdown),
+                Failure.NotReady => new ProjectionNotReadyException("accounts.users"),
+                Failure.Rejected => new MessageRejectedException("Injected rejection"),
+                _ => new InvalidOperationException("Injected failure"),
+            };
         }
     }
 
+    // Attempts follow the configured shape: unknown 1 + 2 inline; transient 1 + 2 inline + 3 scheduled;
+    // not ready 1 + 3 scheduled; rejected once. A message that recovers before the last slot is handled.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Failure_is_retried_then_handled_or_durably_dead_lettered(bool permanent)
+    [InlineData(Failure.Unknown, 2, 3, false)]
+    [InlineData(Failure.Unknown, int.MaxValue, 3, true)]
+    [InlineData(Failure.Transient, 5, 6, false)]
+    [InlineData(Failure.Transient, int.MaxValue, 6, true)]
+    [InlineData(Failure.NotReady, 3, 4, false)]
+    [InlineData(Failure.NotReady, int.MaxValue, 4, true)]
+    [InlineData(Failure.Rejected, int.MaxValue, 1, true)]
+    public async Task Failure_kind_decides_retries_before_handling_or_durable_dead_letter(
+        Failure kind, int failures, int attempts, bool deadLettered)
     {
         var accounts = await StartAsync<AccountsDbContext>("accounts", _accounts, typeof(FailingHandler));
         var probe = accounts.Services.GetRequiredService<Probe>();
+        probe.Kind = kind;
+        probe.Failures = failures;
         var reports = await ReportsAsync();
         var id = Guid.NewGuid();
-        if (permanent) probe.Poison = id;
+        if (deadLettered) probe.Poison = id;
         await ThresholdAsync(reports, id);
         await EventuallyAsync(async () =>
         {
             var counts = await Runtime(accounts).Storage.Admin.FetchCountsAsync();
-            return permanent ? counts.DeadLetter == 1 : counts.Handled == 1;
+            return deadLettered ? counts.DeadLetter == 1 : counts.Handled == 1;
         });
-        Assert.Equal(3, probe.Attempts);
-        if (permanent)
+        Assert.Equal(attempts, probe.Attempts);
+        if (deadLettered)
         {
+            // The listener keeps working after isolating the message.
+            probe.Failures = 0;
             await ThresholdAsync(reports, Guid.NewGuid());
             await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled == 1);
-            Assert.Equal(4, probe.Attempts);
+            Assert.Equal(attempts + 1, probe.Attempts);
         }
-        Assert.Equal(permanent ? 1 : 0, (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).DeadLetter);
+        Assert.Equal(deadLettered ? 1 : 0, (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).DeadLetter);
     }
 
     private async Task EventuallyAsync(Func<Task<bool>> condition)

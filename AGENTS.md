@@ -34,6 +34,8 @@ Schema changes require EF Core migrations and an upgrade test. See `docs/operati
    Begin a transaction first for conditional writes and multi-save operations.
 3. Every event handler must be idempotent: the same event can be delivered twice. Use database
    means (conditional writes, `ON CONFLICT DO NOTHING`, `WHERE` guards), not read-then-write checks.
+   Throw `ProjectionNotReadyException` when a local copy lacks a record another service will send, and
+   `MessageRejectedException` when the message contradicts owned state ([ADR 0009](docs/decisions/0009-message-failure-policy.md)).
 4. Duplicate prevention and the threshold are guaranteed by the database (unique index on
    `Reports(ReporterId, ReportedUserId)`, atomic counter upsert, `==` threshold), not by checks in C#.
    Do not replace them with read-then-write logic. They rely on PostgreSQL row locks under READ COMMITTED:

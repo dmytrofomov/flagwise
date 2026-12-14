@@ -14,7 +14,7 @@ Flagwise runs four independent .NET services. Each [service directory](../src/Se
 1. **Submission.** [ReportService](../src/Services/Reports/Reports.Core/ReportService.cs) derives the author from the post. A unique index on reporter and author resolves concurrent submissions. A rejected report still reserves the pair.
 2. **Assessment.** [Registration](../src/Services/Moderation/Moderation.Api/EventHandlers.cs) locks the post briefly to coordinate with completion. A cache miss creates one job per post and configuration. The [worker](../src/Services/Moderation/Moderation.Api/AssessmentWorker.cs) calls the assessor outside the transaction. Only the current lease owner can commit a result and replies.
 3. **Counting.** [ApplyAssessment](../src/Services/Reports/Reports.Api/Features/ApplyAssessment/ApplyAssessment.cs) changes only a pending report. A valid transition increments the [counter](../src/Services/Reports/Reports.Api/ReportCounting.cs) in the same transaction. Only the increment that reaches the threshold emits the initial block request.
-4. **Blocking.** [Accounts](../src/Services/Accounts/Accounts.Api/BlockUserOnThresholdReached.cs) changes an unblocked user once and publishes `UserBlocked`. Posts and Reports enforce the block when their projections update.
+4. **Blocking.** [Accounts](../src/Services/Accounts/Accounts.Api/BlockUserOnThresholdReached.cs) changes an unblocked user once and publishes `UserBlocked`. A repeated request for a blocked user publishes it again with the original time, so a lost event reaches Reports on the next retry. Posts and Reports enforce the block when their projections update.
 
 ## Failure and recovery
 

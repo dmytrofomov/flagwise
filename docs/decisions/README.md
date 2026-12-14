@@ -7,5 +7,6 @@
 | [0003 · Persistence and messaging](0003-ef-core-and-sql.md) | Accepted | EF Core for state, PostgreSQL for concurrency and Wolverine for delivery. Marten remains conditional. |
 | [0007 · Deployment and scaling](0007-horizontal-scaling.md) | Proposed | Reuse immutable images across hosts and verify replica safety before autoscaling |
 | [0008 · Connection pooling](0008-connection-pooling.md) | Accepted | EF through PgBouncer in transaction mode, Wolverine storage and migrations direct; keep Wolverine |
+| [0009 · Message failure policy](0009-message-failure-policy.md) | Accepted | Retry by failure kind: transient, projection not ready, rejected or unknown |
 
 See [system design](../system-design.md) for running behavior and the [roadmap](../roadmap.md) for planned work.

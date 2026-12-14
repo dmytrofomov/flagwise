@@ -16,7 +16,7 @@ public sealed class ApplyAssessment(IDbContextOutbox<ReportsDbContext> outbox, I
         using var activity = ForumTelemetry.Source.StartActivity("assessment.apply");
         if (verdict.Verdict is not (ReportStatus.Valid or ReportStatus.Rejected))
         {
-            throw new InvalidOperationException("Unknown verdict");
+            throw new MessageRejectedException("Unknown verdict");
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);

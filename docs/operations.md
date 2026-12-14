@@ -75,7 +75,7 @@ SELECT count(*) AS pending_sends FROM wolverine.wolverine_outgoing_envelopes;
 SELECT count(*) AS failed_handlers FROM wolverine.wolverine_dead_letters;
 ```
 
-Wolverine retries failed handlers twice before storing a dead letter. Restore connectivity or fix the handler before replaying a message. Check the business outcome first. Reports may already have re-announced an unanswered threshold or stale report. Restrict access to stored envelopes because they can contain user text. Avoid copying message bodies into logs or tickets.
+Wolverine retries by [failure kind](decisions/0009-message-failure-policy.md). Transient database faults retry for about 45 minutes, a missing projection record for about 13 minutes, an unclassified failure twice. A rejected message is stored at once. Override the delays with `Messaging__Retry__Transient__0` and similar settings. Restore connectivity or fix the handler before replaying a message. Check the business outcome first. Reports may already have re-announced an unanswered threshold or stale report. Restrict access to stored envelopes because they can contain user text. Avoid copying message bodies into logs or tickets.
 
 ## Inference and recovery
 

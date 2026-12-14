@@ -24,7 +24,7 @@ public sealed class AssessReport(IDbContextOutbox<ModerationDbContext> outbox, A
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var post = await db.LockPostAsync(request.PostId, ct);
         if (post.AuthorId != request.ReportedUserId)
-            throw new InvalidOperationException("Post author mismatch");
+            throw new MessageRejectedException("Post author mismatch");
 
         var report = await db.Reports.FindAsync([request.ReportId], ct);
         if (report is null)
@@ -40,7 +40,7 @@ public sealed class AssessReport(IDbContextOutbox<ModerationDbContext> outbox, A
         }
         else if (report.PostId != request.PostId)
         {
-            throw new InvalidOperationException("Report already bound to another post");
+            throw new MessageRejectedException("Report already bound to another post");
         }
 
         var verdict = await db.Assessments.SingleOrDefaultAsync(a => a.PostId == request.PostId
@@ -57,7 +57,7 @@ public sealed class AssessReport(IDbContextOutbox<ModerationDbContext> outbox, A
         }
         else
         {
-            throw new InvalidOperationException("Pending report requires its original assessment configuration");
+            throw new MessageRejectedException("Pending report requires its original assessment configuration");
         }
 
         await outbox.SaveChangesAndFlushMessagesAsync(ct);

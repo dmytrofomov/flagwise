@@ -1,4 +1,5 @@
 using BuildingBlocks.Contracts;
+using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
 
 namespace Moderation.Api;
@@ -61,7 +62,7 @@ public sealed partial class ModerationDbContext(DbContextOptions<ModerationDbCon
     {
         var post = (await Posts.FromSql($"""SELECT * FROM "Posts" WHERE "PostId" = {id} FOR UPDATE""")
             .ToListAsync(ct)).SingleOrDefault();
-        return post?.Content is null ? throw new InvalidOperationException("Post projection is unavailable") : post;
+        return post?.Content is null ? throw new ProjectionNotReadyException("moderation.posts") : post;
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

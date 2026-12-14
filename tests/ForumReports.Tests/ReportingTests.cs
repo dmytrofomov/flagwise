@@ -298,18 +298,20 @@ public class BlockingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Redelivered_threshold_event_blocks_the_account_only_once()
+    public async Task Redelivered_threshold_event_blocks_the_account_once_and_republishes_the_block()
     {
         var user = await _forum.CreateUserAsync();
         var envelope = new UserReportThresholdReached(user, 5);
 
         await _forum.DeliverAsync(envelope);
+        var blockedAt = (await _forum.GetUserAsync(user)).BlockedAtUtc;
         await _forum.DeliverAsync(envelope);
 
-        Assert.True((await _forum.GetUserAsync(user)).IsBlocked);
+        Assert.Equal(blockedAt, (await _forum.GetUserAsync(user)).BlockedAtUtc);
         await _forum.WaitUntilQuietAsync();
-        var userBlockedEvents = _forum.Published<UserBlocked>().Count();
-        Assert.Equal(1, userBlockedEvents);
+        var userBlockedEvents = _forum.Published<UserBlocked>().Where(e => e.UserId == user).ToArray();
+        Assert.Equal(2, userBlockedEvents.Length);
+        Assert.All(userBlockedEvents, e => Assert.Equal(blockedAt, e.BlockedAtUtc));
     }
 
     private async Task<int> ThresholdEventsAsync()

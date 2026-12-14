@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BuildingBlocks.Contracts;
+using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Moderation.Api;
 
@@ -128,19 +129,39 @@ public class ModerationTests
     }
 
     [Fact]
-    public async Task Missing_or_mismatched_projection_and_unknown_verdict_are_errors()
+    public async Task Missing_projection_waits_while_mismatch_and_unknown_verdict_are_rejected()
     {
         await using var forum = new ForumSystem(true);
         var author = await forum.CreateUserAsync();
         var post = await forum.CreatePostAsync(author, Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
-        foreach (var e in new[] {
-            new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, Guid.NewGuid(), "reason", true),
-            new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true) })
-            await Assert.ThrowsAsync<InvalidOperationException>(() => forum.DeliverAsync(e));
+        var missing = await Assert.ThrowsAsync<ProjectionNotReadyException>(() =>
+            forum.DeliverAsync(new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, Guid.NewGuid(), "reason", true)));
+        Assert.Equal("moderation.posts", missing.Projection);
+        await Assert.ThrowsAsync<MessageRejectedException>(() =>
+            forum.DeliverAsync(new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true)));
         var verdict = new ReportAssessed(Guid.NewGuid(), author, "unknown", null, "why", "fake", "1");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => forum.DeliverAsync(verdict));
+        await Assert.ThrowsAsync<MessageRejectedException>(() => forum.DeliverAsync(verdict));
         Assert.Empty(forum.Published<ReportAssessed>());
+    }
+
+    // Posts and Reports publish independently, so Moderation can see a report before its post.
+    [Fact]
+    public async Task Report_that_arrives_before_its_post_is_assessed_on_redelivery()
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        var post = Guid.NewGuid();
+        var report = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true);
+
+        await Assert.ThrowsAsync<ProjectionNotReadyException>(() => forum.DeliverAsync(report));
+        Assert.Equal(0, await forum.WithModerationDbAsync(db => db.Reports.CountAsync()));
+
+        await forum.DeliverAsync(new PostCreated(post, author, Flood));
+        await forum.DeliverAsync(report);
+
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(
+            forum.Published<ReportAssessed>().Any(a => a.ReportId == report.ReportId && a.Verdict == "valid")));
     }
 
     [Fact]
