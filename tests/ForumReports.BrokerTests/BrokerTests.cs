@@ -259,7 +259,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Repeated_thresholds_in_distinct_envelopes_block_and_publish_once()
+    public async Task Repeated_thresholds_in_distinct_envelopes_block_once_and_republish_the_block()
     {
         var received = new TaskCompletionSource<ActivityTraceId>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var listener = new ActivityListener
@@ -288,7 +288,8 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await using var reader = reports.Services.CreateAsyncScope();
         var projection = reader.ServiceProvider.GetRequiredService<ReportsDbContext>();
         await EventuallyAsync(() => projection.BlockedUsers.AnyAsync(b => b.UserId == id, Ct));
-        Assert.Equal(1u, await _channel.MessageCountAsync(Queue("posts"), Ct));
+        // ADR 0009: a repeated threshold for a blocked user republishes UserBlocked with the original time.
+        Assert.Equal(2u, await _channel.MessageCountAsync(Queue("posts"), Ct));
     }
 
     [Fact]
