@@ -1,26 +1,8 @@
-# Rendered by Terraform into the data VM's start-up script (ADR 0010). PostgreSQL, PgBouncer and
-# RabbitMQ for the service VM. Data lives on the boot disk and is disposable.
+# Rendered by Terraform into the data VM's start-up script (ADR 0010). PostgreSQL and PgBouncer for
+# the service VM. Data lives on the boot disk and is disposable. RabbitMQ runs on the broker VM.
 # $${NAME} is filled from /opt/forum-reports-db/.env when compose runs.
 
 services:
-  rabbitmq:
-    image: rabbitmq:4-management
-    hostname: rabbitmq # RabbitMQ names its data directory after the host; keep it stable.
-    restart: unless-stopped
-    environment:
-      RABBITMQ_DEFAULT_USER: forum
-      RABBITMQ_DEFAULT_PASS: $${RABBITMQ_PASSWORD}
-    volumes:
-      - /var/lib/forum-data/rabbitmq:/var/lib/rabbitmq
-    ports:
-      - "5672:5672"
-      - "127.0.0.1:15672:15672"
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   postgres:
     image: postgres:18
     # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.

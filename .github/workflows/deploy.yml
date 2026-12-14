@@ -131,13 +131,14 @@ jobs:
           set -euo pipefail
           vm="$(terraform -chdir=terraform/app output -raw vm_name)"
           data_vm="$(terraform -chdir=terraform/app output -raw data_vm_name)"
+          broker_vm="$(terraform -chdir=terraform/app output -raw broker_vm_name)"
           ssh_to() {
             gcloud compute ssh "$1" --zone "$TF_VAR_zone" --project "$TF_VAR_project_id" \
               --tunnel-through-iap --quiet --command "$2"
           }
           ssh_vm() { ssh_to "$vm" "$1"; }
-          # The data VM first (ADR 0010): the service VM's start-up waits for its ports.
-          for host in "$data_vm" "$vm"; do
+          # The data and broker VMs first (ADR 0010): the service VM's start-up waits for their ports.
+          for host in "$data_vm" "$broker_vm" "$vm"; do
             for _ in {1..30}; do
               if ssh_to "$host" true; then break; fi
               sleep 5

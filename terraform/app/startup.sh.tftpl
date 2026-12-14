@@ -8,8 +8,9 @@ flock -w 600 9
 
 APP_DIR=/opt/forum-reports
 METADATA=http://metadata.google.internal/computeMetadata/v1
-# PostgreSQL, PgBouncer and RabbitMQ run on the data VM (ADR 0010).
+# PostgreSQL and PgBouncer run on the data VM, RabbitMQ on the broker VM (ADR 0010).
 DATA_HOST=${data_host}
+BROKER_HOST=${broker_host}
 
 # Hosts created before ADR 0010 mounted a data disk and made Docker require it. The disk is detached,
 # so drop that dependency, or Docker stays down and never starts after a reboot.
@@ -55,14 +56,14 @@ echo '${compose_b64}' | base64 -d > "$APP_DIR/docker-compose.yml"
   # Single quotes: compose reads the values literally, without $ interpolation.
   printf "RABBITMQ_PASSWORD='%s'\nMODERATION_API_KEY='%s'\n%s\n" "$RABBITMQ_PASSWORD" "$MODERATION_API_KEY" "$DB_PASSWORDS" > "$APP_DIR/.env" )
 
-# 4. Wait for the data VM, which may still be booting, then start or update. Only containers whose
-# image or settings changed are recreated.
-for port in 5432 6432 5672; do
+# 4. Wait for the data and broker VMs, which may still be booting, then start or update. Only
+# containers whose image or settings changed are recreated.
+for endpoint in "$DATA_HOST:5432" "$DATA_HOST:6432" "$BROKER_HOST:5672"; do
   for _ in $(seq 120); do
-    (exec 3<>"/dev/tcp/$DATA_HOST/$port") 2>/dev/null && break
+    (exec 3<>"/dev/tcp/$${endpoint%:*}/$${endpoint#*:}") 2>/dev/null && break
     sleep 5
   done
-  (exec 3<>"/dev/tcp/$DATA_HOST/$port") 2>/dev/null || { echo "$DATA_HOST:$port is unreachable" >&2; exit 1; }
+  (exec 3<>"/dev/tcp/$${endpoint%:*}/$${endpoint#*:}") 2>/dev/null || { echo "$endpoint is unreachable" >&2; exit 1; }
 done
 cd "$APP_DIR"
 docker compose up -d --pull missing --remove-orphans

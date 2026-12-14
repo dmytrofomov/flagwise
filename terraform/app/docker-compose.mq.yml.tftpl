@@ -1,0 +1,22 @@
+# Rendered by Terraform into the broker VM's start-up script (ADR 0010). RabbitMQ for the service VM.
+# Its data lives on the boot disk and is disposable.
+# $${NAME} is filled from /opt/forum-reports-mq/.env when compose runs.
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq # RabbitMQ names its data directory after the host; keep it stable.
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: forum
+      RABBITMQ_DEFAULT_PASS: $${RABBITMQ_PASSWORD}
+    volumes:
+      - /var/lib/forum-mq/rabbitmq:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20

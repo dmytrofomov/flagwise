@@ -3,13 +3,21 @@ output "vm_name" {
 }
 
 output "data_vm_name" {
-  description = "Data VM with PostgreSQL, PgBouncer and RabbitMQ (ADR 0010)."
+  description = "Data VM with PostgreSQL and PgBouncer (ADR 0010)."
   value       = google_compute_instance.data.name
 }
 
+output "broker_vm_name" {
+  description = "Broker VM with RabbitMQ (ADR 0010)."
+  value       = google_compute_instance.broker.name
+}
+
 output "data_reset_command" {
-  description = "Empties every staging database and broker queue while the services keep running."
-  value       = "gcloud compute ssh ${google_compute_instance.data.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo COMPOSE=\"docker compose -f /opt/forum-reports-db/docker-compose.yml --env-file /opt/forum-reports-db/.env\" sh /opt/forum-reports-db/reset-data.sh'"
+  description = "Purges every broker queue, then empties every staging database, while the services keep running."
+  value = join(" && ", [
+    "gcloud compute ssh ${google_compute_instance.broker.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo POSTGRES= COMPOSE=\"docker compose -f /opt/forum-reports-mq/docker-compose.yml --env-file /opt/forum-reports-mq/.env\" sh /opt/forum-reports-mq/reset-data.sh'",
+    "gcloud compute ssh ${google_compute_instance.data.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo RABBITMQ= COMPOSE=\"docker compose -f /opt/forum-reports-db/docker-compose.yml --env-file /opt/forum-reports-db/.env\" sh /opt/forum-reports-db/reset-data.sh'",
+  ])
 }
 
 output "registry" {

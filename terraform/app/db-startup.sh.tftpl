@@ -16,11 +16,9 @@ if ! docker compose version >/dev/null 2>&1; then
   systemctl enable --now docker
 fi
 
-# Disposable data on the boot disk. RabbitMQ and PostgreSQL both run as UID 999.
-for dir in rabbitmq postgres; do
-  mkdir -p "$DATA_DIR/$dir"
-  chown 999:999 "$DATA_DIR/$dir"
-done
+# Disposable data on the boot disk. PostgreSQL runs as UID 999.
+mkdir -p "$DATA_DIR/postgres"
+chown 999:999 "$DATA_DIR/postgres"
 
 # 2. Credentials from the VM's own service account, through the metadata server.
 access_token() {
@@ -36,7 +34,6 @@ read_secret() {
 
 access_token | docker login -u oauth2accesstoken --password-stdin "https://${registry_host}"
 
-RABBITMQ_PASSWORD="$(read_secret ${rabbitmq_secret})"
 DB_PASSWORDS="$(read_secret ${db_passwords_secret})"
 
 # 3. Compose file, init script, manual reset script and secrets, readable by root only.
@@ -48,9 +45,9 @@ chmod 755 "$APP_DIR/initdb/init-databases.sh"
 echo '${reset_data_b64}' | base64 -d > "$APP_DIR/reset-data.sh"
 chmod 700 "$APP_DIR/reset-data.sh"
 ( umask 077
-  printf "RABBITMQ_PASSWORD='%s'\n%s\n" "$RABBITMQ_PASSWORD" "$DB_PASSWORDS" > "$APP_DIR/.env" )
+  printf "%s\n" "$DB_PASSWORDS" > "$APP_DIR/.env" )
 
 # 4. Start or update. Only containers whose image or settings changed are recreated.
 cd "$APP_DIR"
 docker compose up -d --pull missing --remove-orphans
-docker compose up -d --wait postgres pgbouncer rabbitmq
+docker compose up -d --wait postgres pgbouncer

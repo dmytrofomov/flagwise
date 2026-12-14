@@ -1,0 +1,48 @@
+#!/bin/bash
+# Broker VM start-up script (ADR 0010), rendered by Terraform. Runs on every boot and on every deploy
+# (sudo google_metadata_script_runner startup), so each step must be safe to repeat.
+set -euo pipefail
+exec 9>/run/forum-reports-startup.lock
+flock -w 600 9
+
+APP_DIR=/opt/forum-reports-mq
+DATA_DIR=/var/lib/forum-mq
+METADATA=http://metadata.google.internal/computeMetadata/v1
+
+# 1. Docker and the compose plugin from Ubuntu's own archive.
+if ! docker compose version >/dev/null 2>&1; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
+  systemctl enable --now docker
+fi
+
+# Disposable broker data on the boot disk. RabbitMQ runs as UID 999.
+mkdir -p "$DATA_DIR/rabbitmq"
+chown 999:999 "$DATA_DIR/rabbitmq"
+
+# 2. The broker password from Secret Manager, through the VM's own service account.
+access_token() {
+  curl -sf -H 'Metadata-Flavor: Google' "$METADATA/instance/service-accounts/default/token" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
+}
+
+read_secret() {
+  curl -sf -H "Authorization: Bearer $(access_token)" \
+    "https://secretmanager.googleapis.com/v1/projects/${project_id}/secrets/$1/versions/latest:access" \
+    | python3 -c 'import base64, json, sys; print(base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode())'
+}
+
+RABBITMQ_PASSWORD="$(read_secret ${rabbitmq_secret})"
+
+# 3. Compose file, manual reset script and the password, readable by root only.
+install -d -m 700 "$APP_DIR"
+echo '${compose_b64}' | base64 -d > "$APP_DIR/docker-compose.yml"
+echo '${reset_data_b64}' | base64 -d > "$APP_DIR/reset-data.sh"
+chmod 700 "$APP_DIR/reset-data.sh"
+( umask 077
+  printf "RABBITMQ_PASSWORD='%s'\n" "$RABBITMQ_PASSWORD" > "$APP_DIR/.env" )
+
+# 4. Start or update. RabbitMQ is recreated only when its image or settings change.
+cd "$APP_DIR"
+docker compose up -d --pull missing --remove-orphans
+docker compose up -d --wait rabbitmq

@@ -55,7 +55,7 @@ variable "machine_type" {
 }
 
 variable "data_machine_type" {
-  description = "Machine type for the data VM: PostgreSQL, PgBouncer and RabbitMQ (ADR 0010). Shared-core types throttle under sustained load."
+  description = "Machine type for the data VM: PostgreSQL and PgBouncer (ADR 0010). Shared-core types throttle under sustained load."
   type        = string
   default     = "e2-standard-2"
 }
@@ -73,6 +73,23 @@ variable "data_host_ip" {
 
   validation {
     condition     = can(cidrhost("10.10.0.0/24", 0)) && can(regex("^10\\.10\\.0\\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-3])$", var.data_host_ip))
+    error_message = "Use a host address inside 10.10.0.0/24, from .2 to .253."
+  }
+}
+
+variable "broker_machine_type" {
+  description = "Machine type for the broker VM, which runs RabbitMQ (ADR 0010)."
+  type        = string
+  default     = "e2-standard-2"
+}
+
+variable "broker_host_ip" {
+  description = "Static internal address of the broker VM inside the 10.10.0.0/24 subnet."
+  type        = string
+  default     = "10.10.0.11"
+
+  validation {
+    condition     = can(regex("^10\\.10\\.0\\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-3])$", var.broker_host_ip))
     error_message = "Use a host address inside 10.10.0.0/24, from .2 to .253."
   }
 }

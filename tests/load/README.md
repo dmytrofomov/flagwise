@@ -97,5 +97,21 @@ Images from `01ad4ff` ([ADR 0010](../../docs/decisions/0010-staging-data-host.md
 | 30 | 77 | 1,424 | 0.9 | pass |
 | 40 | 4,775 | 87,880 | 0.7 | fail: rate, HTTP p95, verdict p99, late verdicts |
 
-There were no HTTP errors and no stuck verdicts. At 40 reports/s the data VM's load average rose from 1.8 to 16.6 on two vCPUs while the service VM stayed idle. RabbitMQ used the most CPU, then PostgreSQL. The data VM is now a standard `e2-standard-2`.
+There were no HTTP errors and no stuck verdicts. At 40 reports/s the data VM's load average rose from 1.8 to 16.6 on two vCPUs while the service VM stayed idle. RabbitMQ used the most CPU, then PostgreSQL.
+
+The same run with a standard `e2-standard-2` data VM, images from `1642636`:
+
+| Reports/s | HTTP p95 | Verdict p99 | Result |
+| ---: | ---: | ---: | --- |
+| 5 | 50 | 337 | pass |
+| 10 | 32 | 344 | pass |
+| 15 | 31 | 337 | pass |
+| 20 | 29 | 326 | pass |
+| 30 | 39 | 329 | pass |
+| 40 | 61 | 506 | pass |
+| 50 | 60 | 481 | pass |
+| 60 | 88 | 1,221 | pass |
+| 80 | 97 | 2,756 | fail: verdict p99 |
+
+There were no errors and no stuck verdicts. The service VM's load average stayed below 4.1 including the driver. A separate trace at 80 reports/s found the data VM with no idle CPU, queries slowed from about 1 ms to 5 ms, and more than 100 ready moderation jobs waiting. PgBouncer waits averaged 1.4 ms and broker queues did not grow. RabbitMQ then moved to its own VM ([ADR 0010](../../docs/decisions/0010-staging-data-host.md#why-rabbitmq-has-its-own-vm)).
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).

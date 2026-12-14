@@ -1,6 +1,7 @@
 # Rendered by Terraform into the service VM start-up script. Mirrors the root docker-compose.yml,
 # except: images come from Artifact Registry, passwords come from Secret Manager (.env), and
-# PostgreSQL, PgBouncer and RabbitMQ run on the data VM at ${data_host} (ADR 0010).
+# PostgreSQL and PgBouncer run on the data VM at ${data_host}, RabbitMQ on the broker VM at
+# ${broker_host} (ADR 0010).
 # $${NAME} is filled from /opt/forum-reports/.env when compose runs.
 
 x-service: &service
@@ -33,7 +34,7 @@ services:
       ConnectionStrings__Db: Host=${data_host};Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=accounts-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=accounts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${data_host}
+      RabbitMq__Host: ${broker_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
     ports:
@@ -55,7 +56,7 @@ services:
       ConnectionStrings__Db: Host=${data_host};Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=posts-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=posts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${data_host}
+      RabbitMq__Host: ${broker_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
     ports:
@@ -77,7 +78,7 @@ services:
       ConnectionStrings__Db: Host=${data_host};Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=reports-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=reports-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${data_host}
+      RabbitMq__Host: ${broker_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
       Reporting__BlockThreshold: "5"
@@ -101,7 +102,7 @@ services:
       ConnectionStrings__Db: Host=${data_host};Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=moderation-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};Maximum Pool Size=10;Application Name=moderation-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${data_host}
+      RabbitMq__Host: ${broker_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
       Moderation__Model__BaseUrl: ${jsonencode(moderation_base_url)}
