@@ -12,7 +12,7 @@ Until December 2026 one `e2-medium` VM ran all seven containers with a persisten
 
 | Concern | Decision |
 | --- | --- |
-| Data host | VM `<prefix>-db`, default `e2-small`, 20 GB boot disk, static internal address in the staging subnet |
+| Data host | VM `<prefix>-db`, default `e2-standard-2`, 20 GB boot disk, static internal address in the staging subnet |
 | Containers on it | PostgreSQL, PgBouncer and RabbitMQ, the same images and settings as before |
 | Reachability | PostgreSQL `5432`, PgBouncer `6432` and RabbitMQ `5672` from the service VM's network tag only. SSH through IAP. No other ingress |
 | Service VM | The four APIs and their migration jobs. Connection strings name the data host's internal address. The [ADR 0008](0008-connection-pooling.md) split is unchanged: EF through PgBouncer, Wolverine storage and migrations direct |
@@ -31,4 +31,4 @@ Records refer to each other across services. A user created three days ago can h
 - The data VM is a single point of failure for staging. Production needs managed or replicated storage.
 - `max_connections` on the data VM still bounds the number of API replicas ([budget](0008-connection-pooling.md#rules)).
 - Recovery drills that relied on the persistent disk and snapshots no longer apply to staging. [Restore drills](../operations.md) run against local Compose.
-- Cost: an `e2-small` costs about USD 13 a month in `europe-central2`. The service VM's CPU no longer runs the databases or the broker.
+- Cost: an `e2-standard-2` costs about USD 50 a month in `europe-central2`. The first deployment used a shared-core `e2-small` (about USD 13). It passed 30 reports per second but its load average reached 16 at 40, with RabbitMQ the largest consumer, while the service VM stayed below 1.3. Shared-core machines throttle under sustained load, so the default is a standard type.

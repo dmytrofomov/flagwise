@@ -84,4 +84,18 @@ PostgreSQL peaked at 60 client connections, 35 of them EF through PgBouncer. A r
 
 With every container limited to 0.3 CPU locally, the old claim failed 24 times at 30 reports/s (verdict p99 60.7 s). The fixed claim had no failures and passed 10–40 reports/s with verdict p99 at most 1.6 s.
 
+### Private staging, separate data VM
+
+Images from `01ad4ff` ([ADR 0010](../../docs/decisions/0010-staging-data-host.md)). The `e2-medium` service VM ran the four APIs and the driver. A shared-core `e2-small` data VM ran PostgreSQL, PgBouncer and RabbitMQ.
+
+| Reports/s | HTTP p95 | Verdict p99 | Service VM load | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 5 | 49 | 342 | 0.8 | pass |
+| 10 | 30 | 329 | 0.9 | pass |
+| 15 | 25 | 339 | 0.9 | pass |
+| 20 | 101 | 1,350 | 1.3 | pass |
+| 30 | 77 | 1,424 | 0.9 | pass |
+| 40 | 4,775 | 87,880 | 0.7 | fail: rate, HTTP p95, verdict p99, late verdicts |
+
+There were no HTTP errors and no stuck verdicts. At 40 reports/s the data VM's load average rose from 1.8 to 16.6 on two vCPUs while the service VM stayed idle. RabbitMQ used the most CPU, then PostgreSQL. The data VM is now a standard `e2-standard-2`.
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).

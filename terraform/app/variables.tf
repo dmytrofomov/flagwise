@@ -55,9 +55,9 @@ variable "machine_type" {
 }
 
 variable "data_machine_type" {
-  description = "Machine type for the data VM: PostgreSQL, PgBouncer and RabbitMQ (ADR 0010)."
+  description = "Machine type for the data VM: PostgreSQL, PgBouncer and RabbitMQ (ADR 0010). Shared-core types throttle under sustained load."
   type        = string
-  default     = "e2-small"
+  default     = "e2-standard-2"
 }
 
 variable "data_boot_disk_gb" {
