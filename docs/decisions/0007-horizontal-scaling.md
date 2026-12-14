@@ -24,7 +24,7 @@ Start with fixed replicas across zones behind a private load balancer. Evaluate 
 
 - Reserve capacity for a zone outage and rolling updates. Use highly available PostgreSQL with backups and point-in-time recovery. Spread [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues) across three nodes in separate zones.
 - Give each workload one scaling policy. Combine CPU and HTTP concurrency with backlog per replica and oldest eligible work age. Limit prefetch, apply jittered backoff and slow scale-in. Monitor contention on popular authors.
-- Budget `(max replicas + rollout surge) × pool limits` across all workloads per database instance, including Wolverine. Reserve connections for operations and migrations.
+- Budget `(max replicas + rollout surge) × pool limits` across all workloads per database instance, including Wolverine. Reserve connections for operations and migrations. [ADR 0008](0008-connection-pooling.md) routes EF through PgBouncer and keeps Wolverine storage direct.
 - Bound outbox growth during outages. Define and test a [policy](../assumptions.md) for stale block projections before rejecting writes. Keep schema and events compatible with adjacent releases until old consumers and queued payloads drain.
 
 The [roadmap](../roadmap.md#1-cloud-portability-and-horizontal-scaling) defines the evidence needed before rollout.

@@ -1,6 +1,6 @@
 # System design
 
-Flagwise runs four independent .NET services. Each [service directory](../src/Services) pairs a `*.Core` library for policy with a `*.Api` host for HTTP, persistence and messaging. Services exchange [six events](../src/BuildingBlocks/Contracts/Events.cs) through Wolverine and RabbitMQ. Each owns a PostgreSQL database and login.
+Flagwise runs four independent .NET services. Each [service directory](../src/Services) pairs a `*.Core` library for policy with a `*.Api` host for HTTP, persistence and messaging. Services exchange [six events](../src/BuildingBlocks/Contracts/Events.cs) through Wolverine and RabbitMQ. Each owns a PostgreSQL database and login. EF traffic reaches PostgreSQL through PgBouncer; Wolverine storage and migrations connect directly ([ADR 0008](decisions/0008-connection-pooling.md)).
 
 | Service | Owns | Local copies |
 | --- | --- | --- |

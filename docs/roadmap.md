@@ -21,6 +21,9 @@
 - [x] Prepare [independent releases](../terraform/README.md#deploy) and post-deployment checks. Rehearse digest promotion and binary rollback locally.
 - [x] Compare fixed one- and two-replica [burst runs](../tests/load/README.md). Exercise local broker interruption and restore all four service databases into disposable copies.
 - [ ] Verify image parity, IAP, rollout, reboot and rollback on private staging. Repeat [recovery drills](operations.md#staging-recovery) with the persistent disk and broker.
+- [x] Measure [step-up capacity](../tests/load/README.md#step-up-capacity) on one staging VM: about 30 reports/s offline, CPU-bound.
+- [x] Bound connections for replicas: EF through PgBouncer, Wolverine storage direct ([ADR 0008](decisions/0008-connection-pooling.md)).
+- [ ] Find why the Moderation worker sometimes fails a claimed job with `InvalidOperationException` and waits for its lease.
 - [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
 - [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 

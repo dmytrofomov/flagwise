@@ -41,4 +41,31 @@ One run per row with API code from `e7c94c5`, Python 3.14.3 and Docker Desktop (
 
 All runs met the latency gates at 5 reports/s. They do not establish peak throughput or a scaling advantage. Repeat at increasing rates on staging to identify the first saturated resource.
 
+## Step-up capacity
+
+[`stepup.py`](stepup.py) raises the rate in 30-second steps until a gate fails: achieved rate below 95%, any HTTP error, p95 above 250 ms, verdict p99 above 2 s, more than 1% of verdicts later than 30 s, or reports still pending after the drain. The last passing step is the capacity. Names are unique per run, so it can repeat on a populated database. Run it on the host that serves the APIs, or through tunnels on ports 5101–5104.
+
+```sh
+STATS="docker" python tests/load/stepup.py
+```
+
+Set `STEPS`, `DURATION`, `DRAIN` and `BASE_PORT` to change the schedule. Setup uses eight concurrent requests (`PREP_WORKERS`). The script creates users, posts and reports that stay in the databases.
+
+### Private staging, before connection pooling
+
+One `e2-medium` VM (2 shared vCPUs, 4 GiB) in `europe-central2-a` ran all six containers and the driver, with images from `756099c` and the offline assessor. Times are milliseconds. Load average is the peak for the step.
+
+| Reports/s | HTTP p95 | HTTP p99 | Verdict p99 | Load average | Result |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 5 | 26 | 35 | 348 | 2.5 | pass |
+| 10 | 32 | 44 | 304 | 2.5 | pass |
+| 15 | 53 | 69 | 383 | 4.5 | pass |
+| 20 | 108 | 158 | 636 | 3.7 | pass |
+| 30 | 135 | 191 | 690 | 7.5 | pass |
+| 40 | 279 | 363 | 4,472 | 13.6 | fail: HTTP p95, verdict p99 |
+
+Capacity is about 30 reports/s. CPU saturates first: PostgreSQL, Reports, RabbitMQ and Moderation used the most. Memory stayed below 2.3 GiB. Plan on about 25 reports/s sustained, because shared-core machines can be throttled. A real model makes Moderation the bottleneck sooner, since each replica runs two assessment loops.
+
+Two failures came before CPU. Setup with 128 concurrent requests exhausted PostgreSQL's 100 connections and returned `500` (`53300`); [ADR 0008](../../docs/decisions/0008-connection-pooling.md) addresses this. One run at 20 reports/s also left 10 of 600 verdicts pending beyond 30 s after the Moderation worker logged `InvalidOperationException`; the job waits for its lease before another attempt.
+
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).

@@ -25,7 +25,11 @@ internal sealed class ApiProcess : IAsyncDisposable
         };
         var env = info.Environment;
         env["ASPNETCORE_URLS"] = "http://127.0.0.1:0";
-        env["ConnectionStrings__Db"] = connection;
+        // Migrations always connect directly. Serving processes send EF traffic through PgBouncer when
+        // one is configured, and keep Wolverine storage on the direct connection (ADR 0008).
+        var pooled = migrate ? null : TestPostgres.Pooled(connection);
+        env["ConnectionStrings__Db"] = pooled ?? connection;
+        env["ConnectionStrings__Durability"] = connection;
         env["RabbitMq__Host"] = broker.Host;
         env["RabbitMq__Port"] = broker.Port.ToString();
         env["RabbitMq__User"] = broker.User;

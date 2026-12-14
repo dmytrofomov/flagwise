@@ -24,6 +24,18 @@ docker compose up -d --force-recreate --no-deps accounts posts reports moderatio
 
 This leaves the data services and volumes in place. Verify writes with the [demo](../demo.ps1) on an isolated local stack.
 
+## Connection pooling
+
+EF connections go through PgBouncer in transaction mode. Wolverine storage (`ConnectionStrings__Durability`) and `migrate` jobs connect to PostgreSQL directly ([ADR 0008](decisions/0008-connection-pooling.md)). Never route those through PgBouncer: Wolverine holds session advisory locks.
+
+Inspect connections by application name. Expect `<service>-ef` from PgBouncer, `<service>-durability` and one `wolverine-advisory-lock:…` per service process.
+
+```sh
+docker compose exec postgres psql -U forum -d postgres -c "SELECT usename, application_name, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 1, 2"
+```
+
+If APIs return `53300` or wait on connections, compare the total with `max_connections` (200) and the [budget](decisions/0008-connection-pooling.md#rules). If PgBouncer restarts, readiness fails until it is healthy again. Restarting PgBouncer drops open transactions, which their callers retry or report as errors.
+
 ## Upgrade a database
 
 Run an image without arguments or with `serve` to start the API. Use `--help` to list its commands. An unknown command exits with code 2.

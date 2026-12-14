@@ -9,7 +9,7 @@ public class BrokerConfigurationTests
     {
         var compose = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "docker-compose.yml"));
         var ports = compose.Select(line => line.Trim()).Where(line => line.StartsWith("- \"")).ToArray();
-        Assert.Equal(7, ports.Length);
+        Assert.Equal(8, ports.Length);
         Assert.All(ports, port => Assert.StartsWith("- \"127.0.0.1:", port));
     }
 

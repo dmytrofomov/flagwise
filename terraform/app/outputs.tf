@@ -12,6 +12,11 @@ output "image_digests" {
   value       = var.image_digests
 }
 
+output "pgbouncer_digest" {
+  description = "Desired PgBouncer revision."
+  value       = var.pgbouncer_digest
+}
+
 output "redeploy_command" {
   description = "Re-runs the start-up script so the VM pulls the images named in its metadata."
   value       = "gcloud compute ssh ${google_compute_instance.this.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'"

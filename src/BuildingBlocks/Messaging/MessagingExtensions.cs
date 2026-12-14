@@ -12,6 +12,14 @@ namespace BuildingBlocks.Messaging;
 
 public static class MessagingExtensions
 {
+    /// <summary>
+    /// Wolverine's own storage connection. Its node agents hold session-level advisory locks, so it must reach
+    /// PostgreSQL directly even when <c>ConnectionStrings:Db</c> goes through a transaction-pooling PgBouncer
+    /// (ADR 0008). Falls back to the EF connection when no separate one is configured.
+    /// </summary>
+    public static string DurabilityConnection(IConfiguration configuration, string connection) =>
+        configuration.GetConnectionString("Durability") is { Length: > 0 } direct ? direct : connection;
+
     public static void AddMessaging<TDbContext>(this IServiceCollection services, IConfiguration configuration,
         string connection, string service, params Type[] handlers) where TDbContext : DbContext
     {
@@ -37,7 +45,8 @@ public static class MessagingExtensions
             foreach (var handler in handlers)
                 opts.Discovery.IncludeType(handler);
 
-            opts.PersistMessagesWithPostgresql(connection, "wolverine");
+            // Envelopes written inside EF transactions still go through the EF connection.
+            opts.PersistMessagesWithPostgresql(DurabilityConnection(configuration, connection), "wolverine");
             opts.UseEntityFrameworkCoreTransactions();
             opts.OnException<Exception>().RetryWithCooldown(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(500))
                 .Then.MoveToErrorQueue();

@@ -23,6 +23,22 @@ internal static class TestPostgres
         return builder.ConnectionString;
     }
 
+    /// <summary>
+    /// The same database through the transaction-pooling PgBouncer named by Postgres__PooledConnectionString,
+    /// or null when none is configured (ADR 0008).
+    /// </summary>
+    public static string? Pooled(string direct, Func<string, string?>? environment = null)
+    {
+        environment ??= Environment.GetEnvironmentVariable;
+        if (environment("Postgres__PooledConnectionString") is not { Length: > 0 } pooler) return null;
+        var builder = new NpgsqlConnectionStringBuilder(pooler)
+        {
+            Database = new NpgsqlConnectionStringBuilder(direct).Database,
+            NoResetOnClose = true,
+        };
+        return builder.ConnectionString;
+    }
+
     public static async Task DropAsync(string connectionString)
     {
         var builder = new NpgsqlConnectionStringBuilder(connectionString);

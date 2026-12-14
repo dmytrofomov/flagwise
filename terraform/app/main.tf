@@ -11,6 +11,7 @@ locals {
   compose = length(var.image_digests) == 0 ? "" : templatefile("${path.module}/docker-compose.gcp.yml.tftpl", {
     registry                   = local.registry
     image_digests              = var.image_digests
+    pgbouncer_digest           = var.pgbouncer_digest
     moderation_base_url        = var.moderation_base_url
     moderation_model           = var.moderation_model
     moderation_timeout_seconds = var.moderation_timeout_seconds
@@ -230,6 +231,10 @@ resource "google_compute_instance" "this" {
     precondition {
       condition     = length(var.image_digests) == 4
       error_message = "A complete release manifest is required before provisioning the VM."
+    }
+    precondition {
+      condition     = var.pgbouncer_digest != ""
+      error_message = "A PgBouncer image digest is required before provisioning the VM."
     }
   }
 

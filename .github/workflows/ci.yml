@@ -76,8 +76,17 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - run: dotnet test tests/ForumReports.BrokerTests --configuration Release --filter "Category!=Scale"
-      - name: Scale API processes and recover interrupted assessments
+      - name: Start PgBouncer in transaction mode (ADR 0008)
+        run: |
+          docker build -q -t flagwise-pgbouncer:local docker/pgbouncer
+          docker run -d --name pgbouncer --network host -e PGBOUNCER_USERS=forum -e FORUM_DB_PASSWORD=forum-local-dev \
+            -e PGBOUNCER_UPSTREAM=127.0.0.1 flagwise-pgbouncer:local
+          for _ in $(seq 30); do pg_isready -h 127.0.0.1 -p 6432 && break; sleep 1; done
+          pg_isready -h 127.0.0.1 -p 6432
+      - name: Scale API processes through PgBouncer and recover interrupted assessments
         timeout-minutes: 6
+        env:
+          Postgres__PooledConnectionString: Host=127.0.0.1;Port=6432;Username=forum;Password=forum-local-dev
         run: dotnet test tests/ForumReports.BrokerTests --configuration Release --no-build --filter "Category=Scale"
 
   terraform:

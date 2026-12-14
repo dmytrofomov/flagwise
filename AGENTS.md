@@ -18,6 +18,7 @@ Schema changes require EF Core migrations and an upgrade test. See `docs/operati
 ## Repository map
 
 - [Service ownership](docs/system-design.md) and [project boundaries](docs/decisions/0001-service-boundaries.md) describe `src/Services` and `src/BuildingBlocks`. Keep business rules out of BuildingBlocks.
+- Follow [ADR 0008](docs/decisions/0008-connection-pooling.md) for connections: `ConnectionStrings:Db` may go through transaction-pooling PgBouncer, so code on it must not use session state (`SET` without `LOCAL`, `LISTEN`, session advisory locks). Wolverine storage and migrations connect directly.
 - Follow [ADR 0003](docs/decisions/0003-ef-core-and-sql.md) for EF Core, SQL, Wolverine and Marten. Preserve database time, affected rows, conflict targets and locks. Test races on PostgreSQL.
 - Keep [offline experiments](docs/ai-roadmap.md) isolated from live enforcement. See [moderation rules](docs/forum-rules.md).
 - [Contributing](CONTRIBUTING.md) covers test profiles. Broker tests require a real broker. Keep shared test settings, Compose and CI aligned.

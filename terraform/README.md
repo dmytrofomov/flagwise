@@ -1,6 +1,6 @@
 # Deploy to Google Cloud with Terraform
 
-The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs, PostgreSQL and RabbitMQ on one Compute Engine VM. Artifact Registry stores the images. A separate data disk survives VM replacement. The VM reads credentials from Secret Manager at startup.
+The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs, PgBouncer, PostgreSQL and RabbitMQ on one Compute Engine VM. Artifact Registry stores the images. A separate data disk survives VM replacement. The VM reads credentials from Secret Manager at startup.
 
 For future multi-replica deployments, see [ADR 0007](../docs/decisions/0007-horizontal-scaling.md).
 
@@ -51,7 +51,7 @@ Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/instal
 
 Dispatch **Deploy to Google Cloud** on `main`. Select `all` for the first release. For later releases, select the API to rebuild. A run applies the full Terraform configuration, so review unrelated configuration changes before dispatch. Runs are serialized.
 
-1. Read the previous digest map from state. Bootstrap Artifact Registry if needed. Build and push only selected services. Save `previous.json` and `release.json` in the `staging-revisions` artifact.
+1. Read the previous digest map from state. Bootstrap Artifact Registry if needed. Build and push [PgBouncer](../docker/pgbouncer) and only the selected services. Save `previous.json`, `release.json` and `pgbouncer.txt` in the `staging-revisions` artifact. The APIs reach PostgreSQL through PgBouncer for EF and directly for Wolverine storage and migrations ([ADR 0008](../docs/decisions/0008-connection-pooling.md)).
 2. Run the exact images and matching migration jobs in a disposable Compose project. Verify running revisions, [the report-to-block flow](../demo.ps1), broker recovery and [database restore](../tests/deployment/recovery.py).
 3. Apply the saved plan. Run VM startup over IAP, compare all four running image references, check startup, liveness and readiness, then repeat the synthetic flow over IAP. It creates persistent synthetic records.
 

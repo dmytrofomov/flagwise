@@ -26,6 +26,8 @@ services:
 
   postgres:
     image: postgres:18
+    # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.
+    command: ["postgres", "-c", "max_connections=200"]
     # Docker's default 10 s can cut a busy checkpoint short; recovery would then replay the WAL.
     stop_grace_period: 60s
     environment:
@@ -44,6 +46,30 @@ services:
     healthcheck:
       # Over TCP: during first-start initialisation the server listens on its socket only.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Transaction pooling for EF traffic (ADR 0008). Wolverine storage and migrations bypass it.
+  pgbouncer:
+    image: flagwise-pgbouncer:local
+    build: docker/pgbouncer
+    restart: on-failure
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # forum is listed for local broker and scale tests only.
+      PGBOUNCER_USERS: accounts posts reports moderation forum
+      ACCOUNTS_DB_PASSWORD: forum-local-dev
+      POSTS_DB_PASSWORD: forum-local-dev
+      REPORTS_DB_PASSWORD: forum-local-dev
+      MODERATION_DB_PASSWORD: forum-local-dev
+      FORUM_DB_PASSWORD: forum-local-dev
+    ports:
+      - "127.0.0.1:6432:6432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -67,8 +93,11 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: *accounts-db
+      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=accounts;Username=accounts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=50;Application Name=accounts-ef
+      ConnectionStrings__Durability: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev;Maximum Pool Size=10;Application Name=accounts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -95,8 +124,11 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: *posts-db
+      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=posts;Username=posts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=50;Application Name=posts-ef
+      ConnectionStrings__Durability: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev;Maximum Pool Size=10;Application Name=posts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -123,8 +155,11 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: *reports-db
+      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=reports;Username=reports;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=50;Application Name=reports-ef
+      ConnectionStrings__Durability: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev;Maximum Pool Size=10;Application Name=reports-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -153,8 +188,11 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
     environment:
-      ConnectionStrings__Db: *moderation-db
+      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=moderation;Username=moderation;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=50;Application Name=moderation-ef
+      ConnectionStrings__Durability: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev;Maximum Pool Size=10;Application Name=moderation-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum

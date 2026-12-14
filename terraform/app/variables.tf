@@ -36,6 +36,18 @@ variable "image_digests" {
   }
 }
 
+variable "pgbouncer_digest" {
+  description = "Immutable revision of the PgBouncer image built from docker/pgbouncer (ADR 0008)."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.pgbouncer_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.pgbouncer_digest))
+    error_message = "Supply a sha256 digest."
+  }
+}
+
 variable "machine_type" {
   description = "Compute Engine machine type for the six-container stack. Validate memory usage under load."
   type        = string

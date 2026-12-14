@@ -68,6 +68,18 @@ jobs:
             jq -e 'length == 4' previous.json || { echo "Deploy all services first"; exit 1; }
           fi
 
+      - name: Build PgBouncer for this release
+        run: |
+          set -euo pipefail
+          gcloud auth configure-docker "$TF_VAR_region-docker.pkg.dev" --quiet
+          docker buildx build --push --metadata-file "$RUNNER_TEMP/pgbouncer.json" \
+            -t "$REGISTRY/pgbouncer:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" docker/pgbouncer
+          digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/pgbouncer.json")"
+          echo "$digest" > pgbouncer.txt
+          echo "TF_VAR_pgbouncer_digest=$digest" >> "$GITHUB_ENV"
+          # The same build, under the name the root Compose file uses for the candidate check.
+          docker build -q -t flagwise-pgbouncer:local docker/pgbouncer
+
       - name: Build once or select an existing digest
         run: |
           set -euo pipefail
@@ -92,6 +104,7 @@ jobs:
           path: |
             previous.json
             release.json
+            pgbouncer.txt
 
       - name: Verify the exact candidate with Compose
         run: |
