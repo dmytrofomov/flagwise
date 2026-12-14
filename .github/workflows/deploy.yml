@@ -154,4 +154,5 @@ jobs:
               curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 "http://127.0.0.1:$port/health/$probe"
             done
           done
-          pwsh -NoProfile -File ./demo.ps1
+          # The VM has just restarted every API on two shared vCPUs; first writes can exceed three seconds.
+          DEMO_TIMEOUT_SEC=15 pwsh -NoProfile -File ./demo.ps1

@@ -76,7 +76,7 @@ services:
       REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
       MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "accounts", "-d", "accounts"]
       interval: 5s
       timeout: 5s
       retries: 20

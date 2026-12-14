@@ -69,7 +69,7 @@ services:
     ports:
       - "127.0.0.1:6432:6432"
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "accounts", "-d", "accounts"]
       interval: 5s
       timeout: 5s
       retries: 20

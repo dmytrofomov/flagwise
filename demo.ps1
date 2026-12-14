@@ -5,11 +5,13 @@ $accounts = 'http://127.0.0.1:5101'
 $posts = 'http://127.0.0.1:5102'
 $reports = 'http://127.0.0.1:5103'
 $moderation = 'http://127.0.0.1:5104'
+# A cold host can take longer for the first writes after every API restarts at once.
+$timeoutSec = if ($env:DEMO_TIMEOUT_SEC) { [int]$env:DEMO_TIMEOUT_SEC } else { 3 }
 
 function Invoke-Api([string]$Method, [string]$Url, [string]$UserId, $Body) {
     $headers = @{ 'X-Role' = 'Support' }
     if ($UserId) { $headers['X-User-Id'] = $UserId }
-    $params = @{ Method = $Method; Uri = $Url; Headers = $headers; SkipHttpErrorCheck = $true; StatusCodeVariable = 'status'; TimeoutSec = 3 }
+    $params = @{ Method = $Method; Uri = $Url; Headers = $headers; SkipHttpErrorCheck = $true; StatusCodeVariable = 'status'; TimeoutSec = $timeoutSec }
     if ($null -ne $Body) { $params.Body = ($Body | ConvertTo-Json); $params.ContentType = 'application/json' }
     $response = Invoke-RestMethod @params
     [pscustomobject]@{ Status = [int]$status; Body = $response }
