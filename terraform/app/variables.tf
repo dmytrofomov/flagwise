@@ -49,15 +49,32 @@ variable "pgbouncer_digest" {
 }
 
 variable "machine_type" {
-  description = "Compute Engine machine type for the six-container stack. Validate memory usage under load."
+  description = "Machine type for the service VM, which runs the four APIs."
   type        = string
   default     = "e2-medium"
 }
 
-variable "data_disk_size_gb" {
-  description = "Persistent disk for the PostgreSQL and RabbitMQ data. It outlives the VM."
+variable "data_machine_type" {
+  description = "Machine type for the data VM: PostgreSQL, PgBouncer and RabbitMQ (ADR 0010)."
+  type        = string
+  default     = "e2-small"
+}
+
+variable "data_boot_disk_gb" {
+  description = "Boot disk of the data VM. It holds the disposable databases and goes with the VM."
   type        = number
-  default     = 10
+  default     = 20
+}
+
+variable "data_host_ip" {
+  description = "Static internal address of the data VM inside the 10.10.0.0/24 subnet."
+  type        = string
+  default     = "10.10.0.10"
+
+  validation {
+    condition     = can(cidrhost("10.10.0.0/24", 0)) && can(regex("^10\\.10\\.0\\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-3])$", var.data_host_ip))
+    error_message = "Use a host address inside 10.10.0.0/24, from .2 to .253."
+  }
 }
 
 variable "moderation_base_url" {

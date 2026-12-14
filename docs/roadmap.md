@@ -24,6 +24,8 @@
 - [x] Measure [step-up capacity](../tests/load/README.md#step-up-capacity) on one staging VM: about 30 reports/s offline, CPU-bound.
 - [x] Bound connections for replicas: EF through PgBouncer, Wolverine storage direct ([ADR 0008](decisions/0008-connection-pooling.md)).
 - [x] Stop the Moderation claim from leasing several jobs and stranding them until the lease expires.
+- [x] Move staging PostgreSQL, PgBouncer and RabbitMQ to a separate, disposable data VM ([ADR 0010](decisions/0010-staging-data-host.md)).
+- [ ] Measure step-up capacity with the separate data VM, then with two service VMs, before enabling an autoscaler.
 - [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
 - [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 

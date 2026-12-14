@@ -1,9 +1,12 @@
-# One VM runs the Compose stack with a separate data disk for PostgreSQL and RabbitMQ.
+# The service VM runs the four APIs. A separate, disposable data VM runs PostgreSQL, PgBouncer and
+# RabbitMQ (ADR 0010).
 
 locals {
   registry_host = "${var.region}-docker.pkg.dev"
   registry      = "${local.registry_host}/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
   network_tag   = var.name_prefix
+  db_tag        = "${var.name_prefix}-db"
+  data_ports    = ["5432", "6432", "5672"]
   service_ports = ["5101", "5102", "5103", "5104"]
   # Only IAP TCP forwarding can reach the VM.
   iap_range = "35.235.240.0/20"
@@ -11,10 +14,15 @@ locals {
   compose = length(var.image_digests) == 0 ? "" : templatefile("${path.module}/docker-compose.gcp.yml.tftpl", {
     registry                   = local.registry
     image_digests              = var.image_digests
-    pgbouncer_digest           = var.pgbouncer_digest
+    data_host                  = var.data_host_ip
     moderation_base_url        = var.moderation_base_url
     moderation_model           = var.moderation_model
     moderation_timeout_seconds = var.moderation_timeout_seconds
+  })
+
+  data_compose = var.pgbouncer_digest == "" ? "" : templatefile("${path.module}/docker-compose.db.yml.tftpl", {
+    registry         = local.registry
+    pgbouncer_digest = var.pgbouncer_digest
   })
 }
 
@@ -142,49 +150,133 @@ resource "google_compute_firewall" "iap" {
   }
 }
 
+# The service VM's tag reaches PostgreSQL, PgBouncer and RabbitMQ on the data VM; nothing else does.
+resource "google_compute_firewall" "data" {
+  name        = "${var.name_prefix}-allow-data"
+  network     = google_compute_network.this.id
+  direction   = "INGRESS"
+  source_tags = [local.network_tag]
+  target_tags = [local.db_tag]
+
+  allow {
+    protocol = "tcp"
+    ports    = local.data_ports
+  }
+}
+
+resource "google_compute_firewall" "iap_ssh_data" {
+  name          = "${var.name_prefix}-allow-iap-ssh-data"
+  network       = google_compute_network.this.id
+  direction     = "INGRESS"
+  source_ranges = [local.iap_range]
+  target_tags   = [local.db_tag]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+}
+
+resource "google_compute_address" "data_internal" {
+  name         = "${var.name_prefix}-db-internal"
+  region       = var.region
+  subnetwork   = google_compute_subnetwork.this.id
+  address_type = "INTERNAL"
+  address      = var.data_host_ip
+}
+
 resource "google_compute_address" "this" {
   name   = var.name_prefix
   region = var.region
 }
 
-# ---------- Data disk ----------
+# ---------- Former data disk ----------
 
-# Holds every database. Terraform refuses any plan that would delete or replace it: a destroy,
-# but also a change of zone or name, which would otherwise swap in an empty disk. Growing it is
-# an in-place change. To tear it down on purpose, see terraform/README.md, "Tear down".
-resource "google_compute_disk" "data" {
-  name = "${var.name_prefix}-data"
-  type = "pd-balanced"
-  zone = var.zone
-  size = var.data_disk_size_gb
+# Staging data moved to the disposable data VM (ADR 0010). Terraform forgets the old disk and its
+# snapshot schedule without deleting them; delete the disk and snapshots by hand when no longer needed.
+removed {
+  from = google_compute_disk_resource_policy_attachment.data
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_compute_disk.data
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_compute_resource_policy.daily_snapshot
+  lifecycle {
+    destroy = false
+  }
+}
+
+# ---------- Data VM ----------
+
+resource "google_compute_instance" "data" {
+  name                      = "${var.name_prefix}-db"
+  machine_type              = var.data_machine_type
+  zone                      = var.zone
+  tags                      = [local.db_tag]
+  allow_stopping_for_update = true
+
+  # The data is disposable: it lives on this boot disk and goes with the VM.
+  boot_disk {
+    initialize_params {
+      image = "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
+      size  = var.data_boot_disk_gb
+      type  = "pd-balanced"
+    }
+  }
+
+  network_interface {
+    subnetwork = google_compute_subnetwork.this.id
+    network_ip = google_compute_address.data_internal.address
+    # An ephemeral external address only for image pulls; the firewall admits no outside traffic.
+    access_config {}
+  }
+
+  service_account {
+    email  = data.google_service_account.vm.email
+    scopes = ["cloud-platform"]
+  }
+
+  shielded_instance_config {
+    enable_secure_boot          = true
+    enable_vtpm                 = true
+    enable_integrity_monitoring = true
+  }
 
   lifecycle {
-    prevent_destroy = true
-  }
-}
-
-resource "google_compute_resource_policy" "daily_snapshot" {
-  name   = "${var.name_prefix}-daily-snapshot"
-  region = var.region
-
-  snapshot_schedule_policy {
-    schedule {
-      daily_schedule {
-        days_in_cycle = 1
-        start_time    = "03:00"
-      }
-    }
-    retention_policy {
-      max_retention_days    = 7
-      on_source_disk_delete = "KEEP_AUTO_SNAPSHOTS"
+    precondition {
+      condition     = var.pgbouncer_digest != ""
+      error_message = "A PgBouncer image digest is required before provisioning the data VM."
     }
   }
-}
 
-resource "google_compute_disk_resource_policy_attachment" "data" {
-  name = google_compute_resource_policy.daily_snapshot.name
-  disk = google_compute_disk.data.name
-  zone = var.zone
+  metadata = {
+    enable-oslogin = "TRUE"
+    startup-script = templatefile("${path.module}/db-startup.sh.tftpl", {
+      project_id          = var.project_id
+      registry_host       = local.registry_host
+      rabbitmq_secret     = google_secret_manager_secret.rabbitmq_password.secret_id
+      db_passwords_secret = google_secret_manager_secret.db_passwords.secret_id
+      init_databases_b64  = filebase64("${path.module}/../../docker/postgres/init-databases.sh")
+      reset_data_b64      = filebase64("${path.module}/../../docker/reset-data/reset-data.sh")
+      compose_b64         = base64encode(local.data_compose)
+    })
+  }
+
+  depends_on = [
+    google_artifact_registry_repository_iam_member.vm_pulls,
+    google_secret_manager_secret_iam_member.vm_reads,
+    google_secret_manager_secret_version.rabbitmq_password,
+    google_secret_manager_secret_version.db_passwords,
+  ]
 }
 
 # ---------- VM ----------
@@ -202,11 +294,6 @@ resource "google_compute_instance" "this" {
       size  = 20
       type  = "pd-balanced"
     }
-  }
-
-  attached_disk {
-    source      = google_compute_disk.data.id
-    device_name = "data" # appears as /dev/disk/by-id/google-data
   }
 
   network_interface {
@@ -232,10 +319,6 @@ resource "google_compute_instance" "this" {
       condition     = length(var.image_digests) == 4
       error_message = "A complete release manifest is required before provisioning the VM."
     }
-    precondition {
-      condition     = var.pgbouncer_digest != ""
-      error_message = "A PgBouncer image digest is required before provisioning the VM."
-    }
   }
 
   metadata = {
@@ -243,9 +326,9 @@ resource "google_compute_instance" "this" {
     startup-script = templatefile("${path.module}/startup.sh.tftpl", {
       project_id          = var.project_id
       registry_host       = local.registry_host
+      data_host           = var.data_host_ip
       rabbitmq_secret     = google_secret_manager_secret.rabbitmq_password.secret_id
       db_passwords_secret = google_secret_manager_secret.db_passwords.secret_id
-      init_databases_b64  = filebase64("${path.module}/../../docker/postgres/init-databases.sh")
       moderation_secret   = google_secret_manager_secret.moderation_api_key.secret_id
       compose_b64         = base64encode(local.compose)
     })
@@ -256,5 +339,6 @@ resource "google_compute_instance" "this" {
     google_secret_manager_secret_iam_member.vm_reads,
     google_secret_manager_secret_version.rabbitmq_password,
     google_secret_manager_secret_version.db_passwords,
+    google_compute_instance.data,
   ]
 }

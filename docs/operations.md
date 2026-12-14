@@ -100,7 +100,7 @@ If a release misses the [load gates](../tests/load/README.md), stop promotion. W
 
 For a broker outage, expect readiness to fail while liveness stays healthy. Restore the broker and verify the oldest outbox age returns to zero, pending reports drain and projections agree before resuming traffic.
 
-For a lost disk or zone, isolate the failed stack before restoring. Attach a snapshot clone to an isolated recovery VM with no production routes. Verify all four databases, Wolverine envelopes, persisted queues, sample verdicts and block projections. Record the last recovered commit and elapsed time before switching traffic. Daily snapshots alone cannot guarantee zero loss.
+Private staging keeps no backups ([ADR 0010](decisions/0010-staging-data-host.md)); a lost data VM starts empty. For a lost disk or zone in an environment with backups, isolate the failed stack before restoring. Attach a snapshot clone to an isolated recovery VM with no production routes. Verify all four databases, Wolverine envelopes, persisted queues, sample verdicts and block projections. Record the last recovered commit and elapsed time before switching traffic. Daily snapshots alone cannot guarantee zero loss.
 
 ## Observe delivery and latency
 

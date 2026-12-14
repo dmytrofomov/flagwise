@@ -8,5 +8,6 @@
 | [0007 · Deployment and scaling](0007-horizontal-scaling.md) | Proposed | Reuse immutable images across hosts and verify replica safety before autoscaling |
 | [0008 · Connection pooling](0008-connection-pooling.md) | Accepted | EF through PgBouncer in transaction mode, Wolverine storage and migrations direct; keep Wolverine |
 | [0009 · Message failure policy](0009-message-failure-policy.md) | Accepted | Retry by failure kind: transient, projection not ready, rejected or unknown |
+| [0010 · Staging data host](0010-staging-data-host.md) | Accepted | PostgreSQL, PgBouncer and RabbitMQ on a separate, disposable VM; full reset on demand |
 
 See [system design](../system-design.md) for running behavior and the [roadmap](../roadmap.md) for planned work.

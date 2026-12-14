@@ -24,16 +24,35 @@ run "staging" {
   assert {
     condition = alltrue([
       for name in keys(var.image_digests) :
-      startswith(yamldecode(local.compose).services[name].environment.ConnectionStrings__Db, "Host=pgbouncer;Port=6432;") &&
-      startswith(yamldecode(local.compose).services[name].environment.ConnectionStrings__Durability, "Host=postgres;") &&
-      startswith(yamldecode(local.compose).services["${name}-migrate"].environment.ConnectionStrings__Db, "Host=postgres;")
+      startswith(yamldecode(local.compose).services[name].environment.ConnectionStrings__Db, "Host=10.10.0.10;Port=6432;") &&
+      startswith(yamldecode(local.compose).services[name].environment.ConnectionStrings__Durability, "Host=10.10.0.10;Port=5432;") &&
+      startswith(yamldecode(local.compose).services["${name}-migrate"].environment.ConnectionStrings__Db, "Host=10.10.0.10;Port=5432;") &&
+      yamldecode(local.compose).services[name].environment.RabbitMq__Host == "10.10.0.10"
     ])
-    error_message = "EF goes through PgBouncer; Wolverine storage and migrations connect directly (ADR 0008)."
+    error_message = "EF goes through PgBouncer on the data VM; Wolverine storage and migrations connect directly (ADR 0008, 0010)."
   }
 
   assert {
-    condition     = yamldecode(local.compose).services.pgbouncer.image == "${local.registry}/pgbouncer@${var.pgbouncer_digest}"
-    error_message = "PgBouncer must run the promoted revision."
+    condition     = length(setintersection(keys(yamldecode(local.compose).services), ["postgres", "pgbouncer", "rabbitmq"])) == 0
+    error_message = "The service VM runs no data containers (ADR 0010)."
+  }
+
+  assert {
+    condition = (
+      yamldecode(local.data_compose).services.pgbouncer.image == "${local.registry}/pgbouncer@${var.pgbouncer_digest}" &&
+      toset(keys(yamldecode(local.data_compose).services)) == toset(["postgres", "pgbouncer", "rabbitmq"])
+    )
+    error_message = "The data VM runs PostgreSQL, RabbitMQ and the promoted PgBouncer."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance.data.network_interface[0].network_ip == "10.10.0.10" &&
+      toset(google_compute_firewall.data.source_tags) == toset(["forum-reports"]) &&
+      toset(one(google_compute_firewall.data.allow).ports) == toset(["5432", "6432", "5672"]) &&
+      toset(one(google_compute_firewall.iap_ssh_data.allow).ports) == toset(["22"])
+    )
+    error_message = "Only the service VM reaches the data ports; IAP reaches SSH only."
   }
 
   assert {
@@ -55,7 +74,15 @@ run "missing_pgbouncer" {
   variables {
     pgbouncer_digest = ""
   }
-  expect_failures = [google_compute_instance.this]
+  expect_failures = [google_compute_instance.data]
+}
+
+run "data_host_outside_subnet" {
+  command = plan
+  variables {
+    data_host_ip = "10.20.0.10"
+  }
+  expect_failures = [var.data_host_ip]
 }
 
 run "partial_manifest" {

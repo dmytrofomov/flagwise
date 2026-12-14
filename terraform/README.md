@@ -1,23 +1,23 @@
 # Deploy to Google Cloud with Terraform
 
-The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs, PgBouncer, PostgreSQL and RabbitMQ on one Compute Engine VM. Artifact Registry stores the images. A separate data disk survives VM replacement. The VM reads credentials from Secret Manager at startup.
+The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs on a service VM and PostgreSQL, PgBouncer and RabbitMQ on a separate data VM ([ADR 0010](../docs/decisions/0010-staging-data-host.md)). Artifact Registry stores the images. Staging data is disposable: it lives on the data VM's boot disk and is lost when that VM is replaced. Both VMs read credentials from Secret Manager at startup.
 
 For future multi-replica deployments, see [ADR 0007](../docs/decisions/0007-horizontal-scaling.md).
 
-Keep the APIs private. Anyone able to reach them can supply an identity or support role. The VM has an external IP for egress. The only configured ingress is IAP for SSH and the four API ports. This is a single-zone synthetic staging stack.
+Keep the APIs private. Anyone able to reach them can supply an identity or support role. Both VMs have external IPs for egress. The only configured ingress is IAP for SSH and the four API ports on the service VM, IAP for SSH on the data VM, and PostgreSQL, PgBouncer and RabbitMQ on the data VM from the service VM's network tag. This is a single-zone synthetic staging stack.
 
 ## Layout
 
 | Folder | What | Applied by | State |
 |---|---|---|---|
 | `bootstrap/` | APIs, state bucket, VM and deployer service accounts, keyless GitHub login (Workload Identity Federation) | Project administrator, once | Local file, git-ignored |
-| `app/` | Artifact Registry, secrets, network and firewall, static IP, data disk with snapshots, VM | GitHub Actions (or you) | GCS bucket from `bootstrap/` |
+| `app/` | Artifact Registry, secrets, network and firewall, static IP, service VM, data VM with a fixed internal address | GitHub Actions (or you) | GCS bucket from `bootstrap/` |
 
 Bootstrap owns project IAM. The deployer has broad compute, registry and secret privileges. Use a dedicated project and protect the GitHub staging environment.
 
 ## One-time setup
 
-Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/install) and Terraform 1.9 or later. Review costs for compute, storage, snapshots and networking before applying. Protect both state files as sensitive data.
+Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/install) and Terraform 1.9 or later. Review costs for compute, storage and networking before applying. Protect both state files as sensitive data.
 
 1. Log in for Terraform:
 
@@ -76,8 +76,9 @@ Run each tunnel for ports 5101–5104 in its own terminal. Then run `./demo.ps1`
 gcloud compute ssh forum-reports --project PROJECT_ID --zone europe-central2-a --tunnel-through-iap -- -N -L 127.0.0.1:15672:127.0.0.1:15672
 ```
 
-The management user is `forum`. The password is in Secret Manager (`forum-reports-rabbitmq-password`). PostgreSQL is
-not exposed; open `psql` on the VM with `sudo docker compose -f /opt/forum-reports/docker-compose.yml exec postgres psql -U forum`.
+Both the management UI and PostgreSQL run on the data VM, `forum-reports-db`; use that name in the command above. The management user is `forum`. The password is in Secret Manager (`forum-reports-rabbitmq-password`). Open `psql` on the data VM with `sudo docker compose -f /opt/forum-reports-db/docker-compose.yml exec postgres psql -U forum`.
+
+To empty every database and queue while the services keep running, run the command from `terraform output data_reset_command`. It runs [`reset-data.sh`](../docker/reset-data/reset-data.sh), which keeps the schema and Wolverine's node tables.
 
 ## Run Terraform locally
 
@@ -93,7 +94,7 @@ terraform plan
 ## Operating notes
 
 - Inspect startup with `sudo journalctl -u google-startup-scripts`. For service logs use `sudo docker compose -f /opt/forum-reports/docker-compose.yml logs -f reports` on the VM.
-- PostgreSQL and RabbitMQ store data under `/mnt/data`. The disk has daily snapshots with seven-day retention. Test recovery before relying on them.
+- PostgreSQL and RabbitMQ store data under `/var/lib/forum-data` on the data VM's boot disk, without snapshots. Replacing the data VM starts empty databases; the next deploy migrates them. The service VM's start-up waits up to ten minutes for the data VM's ports.
 - Changing a secret alone does not rotate existing database or broker accounts. Coordinate changes in PostgreSQL or RabbitMQ with Secret Manager and the consuming services. Preserve queues and verify delivery after rotation.
 - Tagged revisions are retained. Review storage costs and prune only versions outside the deployed and rollback sets.
-- Terraform protects the data disk with `prevent_destroy`. Review the destroy plan, back up data and decide what to retain before teardown. Remove application resources before bootstrap resources. Check retained disks, snapshots and state buckets for ongoing charges.
+- The former `forum-reports-data` disk and its snapshot schedule were removed from Terraform state without deletion. Delete them in the console or with `gcloud compute disks delete forum-reports-data --zone europe-central2-a` when no longer needed. Remove application resources before bootstrap resources. Check retained disks, snapshots and state buckets for ongoing charges.

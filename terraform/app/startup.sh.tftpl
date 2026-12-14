@@ -7,44 +7,27 @@ exec 9>/run/forum-reports-startup.lock
 flock -w 600 9
 
 APP_DIR=/opt/forum-reports
-DATA_DIR=/mnt/data
-DATA_DEVICE=/dev/disk/by-id/google-data
 METADATA=http://metadata.google.internal/computeMetadata/v1
+# PostgreSQL, PgBouncer and RabbitMQ run on the data VM (ADR 0010).
+DATA_HOST=${data_host}
 
-# 1. Data disk: format only if it has no file system yet, then mount by label.
-if ! blkid "$DATA_DEVICE" >/dev/null 2>&1; then
-  mkfs.ext4 -L forumdata "$DATA_DEVICE"
+# Hosts created before ADR 0010 mounted a data disk and made Docker require it. The disk is detached,
+# so drop that dependency, or Docker stays down and never starts after a reboot.
+if [ -e /etc/systemd/system/docker.service.d/require-data-disk.conf ] || grep -q 'LABEL=forumdata' /etc/fstab; then
+  rm -f /etc/systemd/system/docker.service.d/require-data-disk.conf
+  sed -i '/LABEL=forumdata/d' /etc/fstab
+  umount -l /mnt/data 2>/dev/null || true
+  systemctl daemon-reload
 fi
-mkdir -p "$DATA_DIR"
-grep -q 'LABEL=forumdata' /etc/fstab || echo "LABEL=forumdata $DATA_DIR ext4 defaults,nofail,discard 0 2" >> /etc/fstab
-mountpoint -q "$DATA_DIR" || mount "$DATA_DIR"
-# Never continue on the boot disk: PostgreSQL would initialise an empty database there and the
-# services would start from scratch while the real data sat on the unmounted disk.
-mountpoint -q "$DATA_DIR" || { echo "$DATA_DIR is not mounted; refusing to start" >&2; exit 1; }
 
-# 2. Docker starts only once the data disk is mounted. "nofail" keeps the VM bootable without the
-# disk (for SSH and repair); this drop-in keeps Docker, and so every container, down until it is back.
-install -d /etc/systemd/system/docker.service.d
-cat > /etc/systemd/system/docker.service.d/require-data-disk.conf <<UNIT
-[Unit]
-RequiresMountsFor=$DATA_DIR
-UNIT
-systemctl daemon-reload
-
-# 3. Docker and the compose plugin, both from Ubuntu's own archive.
+# 1. Docker and the compose plugin, both from Ubuntu's own archive.
 if ! docker compose version >/dev/null 2>&1; then
   apt-get update
   DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
-  systemctl enable --now docker
 fi
+systemctl enable --now docker
 
-# RabbitMQ and PostgreSQL both run as UID 999 in their official images.
-for dir in rabbitmq postgres; do
-  mkdir -p "$DATA_DIR/$dir"
-  chown 999:999 "$DATA_DIR/$dir"
-done
-
-# 4. Credentials from the VM's own service account, through the metadata server.
+# 2. Credentials from the VM's own service account, through the metadata server.
 access_token() {
   curl -sf -H 'Metadata-Flavor: Google' "$METADATA/instance/service-accounts/default/token" \
     | python3 -c 'import json, sys; print(json.load(sys.stdin)["access_token"])'
@@ -65,16 +48,21 @@ DB_PASSWORDS="$(read_secret ${db_passwords_secret})"
 # The API key is optional. The model endpoint setting selects the assessor.
 MODERATION_API_KEY="$(read_secret ${moderation_secret} || true)"
 
-# 5. Compose file and its secrets file, readable by root only.
+# 3. Compose file and its secrets file, readable by root only.
 install -d -m 700 "$APP_DIR"
 echo '${compose_b64}' | base64 -d > "$APP_DIR/docker-compose.yml"
-install -d -m 755 "$APP_DIR/initdb"
-echo '${init_databases_b64}' | base64 -d > "$APP_DIR/initdb/init-databases.sh"
-chmod 755 "$APP_DIR/initdb/init-databases.sh"
 ( umask 077
   # Single quotes: compose reads the values literally, without $ interpolation.
   printf "RABBITMQ_PASSWORD='%s'\nMODERATION_API_KEY='%s'\n%s\n" "$RABBITMQ_PASSWORD" "$MODERATION_API_KEY" "$DB_PASSWORDS" > "$APP_DIR/.env" )
 
-# 6. Start or update. Only containers whose image or settings changed are recreated.
+# 4. Wait for the data VM, which may still be booting, then start or update. Only containers whose
+# image or settings changed are recreated.
+for port in 5432 6432 5672; do
+  for _ in $(seq 120); do
+    (exec 3<>"/dev/tcp/$DATA_HOST/$port") 2>/dev/null && break
+    sleep 5
+  done
+  (exec 3<>"/dev/tcp/$DATA_HOST/$port") 2>/dev/null || { echo "$DATA_HOST:$port is unreachable" >&2; exit 1; }
+done
 cd "$APP_DIR"
 docker compose up -d --pull missing --remove-orphans

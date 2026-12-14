@@ -2,6 +2,16 @@ output "vm_name" {
   value = google_compute_instance.this.name
 }
 
+output "data_vm_name" {
+  description = "Data VM with PostgreSQL, PgBouncer and RabbitMQ (ADR 0010)."
+  value       = google_compute_instance.data.name
+}
+
+output "data_reset_command" {
+  description = "Empties every staging database and broker queue while the services keep running."
+  value       = "gcloud compute ssh ${google_compute_instance.data.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo COMPOSE=\"docker compose -f /opt/forum-reports-db/docker-compose.yml --env-file /opt/forum-reports-db/.env\" sh /opt/forum-reports-db/reset-data.sh'"
+}
+
 output "registry" {
   description = "Push images as <registry>/<service>:<tag>, service in lower case."
   value       = local.registry

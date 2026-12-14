@@ -1,6 +1,6 @@
-# Rendered by Terraform into the VM start-up script. Mirrors the root docker-compose.yml, except:
-# images come from Artifact Registry, data lives on the persistent disk at /mnt/data, passwords
-# come from Secret Manager (.env), and neither RabbitMQ nor PostgreSQL is reachable from outside the VM.
+# Rendered by Terraform into the service VM start-up script. Mirrors the root docker-compose.yml,
+# except: images come from Artifact Registry, passwords come from Secret Manager (.env), and
+# PostgreSQL, PgBouncer and RabbitMQ run on the data VM at ${data_host} (ADR 0010).
 # $${NAME} is filled from /opt/forum-reports/.env when compose runs.
 
 x-service: &service
@@ -15,77 +15,13 @@ x-service: &service
 x-migration: &migration
   command: ["migrate"]
   restart: "no"
-  depends_on:
-    postgres:
-      condition: service_healthy
 
 services:
-  rabbitmq:
-    image: rabbitmq:4-management
-    hostname: rabbitmq # RabbitMQ names its data directory after the host; keep it stable.
-    restart: unless-stopped
-    environment:
-      RABBITMQ_DEFAULT_USER: forum
-      RABBITMQ_DEFAULT_PASS: $${RABBITMQ_PASSWORD}
-    volumes:
-      - /mnt/data/rabbitmq:/var/lib/rabbitmq
-    ports:
-      - "127.0.0.1:15672:15672"
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
-  postgres:
-    image: postgres:18
-    # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.
-    command: ["postgres", "-c", "max_connections=200"]
-    # Docker's default 10 s can cut a busy checkpoint short; recovery would then replay the WAL.
-    stop_grace_period: 60s
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: forum
-      POSTGRES_PASSWORD: $${POSTGRES_DB_PASSWORD}
-      # Read by init-databases.sh on first start only.
-      ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
-      POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
-      REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
-      MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
-    volumes:
-      - /mnt/data/postgres:/var/lib/postgresql
-      - /opt/forum-reports/initdb:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      # Over TCP: during first-start initialisation the server listens on its socket only.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
-  # Transaction pooling for EF traffic (ADR 0008). Wolverine storage and migrations bypass it.
-  pgbouncer:
-    image: ${registry}/pgbouncer@${pgbouncer_digest}
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      PGBOUNCER_USERS: accounts posts reports moderation
-      ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
-      POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
-      REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
-      MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
-    healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "accounts", "-d", "accounts"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   accounts-migrate:
     <<: *migration
     image: &accounts-image ${registry}/accounts@${image_digests.accounts}
     environment:
-      ConnectionStrings__Db: &accounts-db Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
+      ConnectionStrings__Db: &accounts-db Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
 
   accounts:
     <<: *service
@@ -93,15 +29,11 @@ services:
     depends_on:
       accounts-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=accounts-ef
-      ConnectionStrings__Durability: Host=postgres;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=accounts-durability
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=accounts-ef
+      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=accounts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
+      RabbitMq__Host: ${data_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
     ports:
@@ -111,7 +43,7 @@ services:
     <<: *migration
     image: &posts-image ${registry}/posts@${image_digests.posts}
     environment:
-      ConnectionStrings__Db: &posts-db Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
+      ConnectionStrings__Db: &posts-db Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
 
   posts:
     <<: *service
@@ -119,15 +51,11 @@ services:
     depends_on:
       posts-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=posts-ef
-      ConnectionStrings__Durability: Host=postgres;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=posts-durability
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=posts-ef
+      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=posts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
+      RabbitMq__Host: ${data_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
     ports:
@@ -137,7 +65,7 @@ services:
     <<: *migration
     image: &reports-image ${registry}/reports@${image_digests.reports}
     environment:
-      ConnectionStrings__Db: &reports-db Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
+      ConnectionStrings__Db: &reports-db Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
 
   reports:
     <<: *service
@@ -145,15 +73,11 @@ services:
     depends_on:
       reports-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=reports-ef
-      ConnectionStrings__Durability: Host=postgres;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=reports-durability
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=reports-ef
+      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=reports-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
+      RabbitMq__Host: ${data_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
       Reporting__BlockThreshold: "5"
@@ -165,7 +89,7 @@ services:
     <<: *migration
     image: &moderation-image ${registry}/moderation@${image_digests.moderation}
     environment:
-      ConnectionStrings__Db: &moderation-db Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
+      ConnectionStrings__Db: &moderation-db Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
 
   moderation:
     <<: *service
@@ -173,15 +97,11 @@ services:
     depends_on:
       moderation-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
-      ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=moderation-ef
-      ConnectionStrings__Durability: Host=postgres;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};Maximum Pool Size=10;Application Name=moderation-durability
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=moderation-ef
+      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};Maximum Pool Size=10;Application Name=moderation-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
+      RabbitMq__Host: ${data_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
       Moderation__Model__BaseUrl: ${jsonencode(moderation_base_url)}

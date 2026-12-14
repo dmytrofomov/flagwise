@@ -1,0 +1,69 @@
+# Rendered by Terraform into the data VM's start-up script (ADR 0010). PostgreSQL, PgBouncer and
+# RabbitMQ for the service VM. Data lives on the boot disk and is disposable.
+# $${NAME} is filled from /opt/forum-reports-db/.env when compose runs.
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq # RabbitMQ names its data directory after the host; keep it stable.
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: forum
+      RABBITMQ_DEFAULT_PASS: $${RABBITMQ_PASSWORD}
+    volumes:
+      - /var/lib/forum-data/rabbitmq:/var/lib/rabbitmq
+    ports:
+      - "5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:18
+    # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.
+    command: ["postgres", "-c", "max_connections=200"]
+    stop_grace_period: 60s
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forum
+      POSTGRES_PASSWORD: $${POSTGRES_DB_PASSWORD}
+      # Read by init-databases.sh on first start only.
+      ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
+      POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
+      REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
+      MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
+    volumes:
+      - /var/lib/forum-data/postgres:/var/lib/postgresql
+      - /opt/forum-reports-db/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # Over TCP: during first-start initialisation the server listens on its socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Transaction pooling for EF traffic (ADR 0008). Wolverine storage and migrations bypass it.
+  pgbouncer:
+    image: ${registry}/pgbouncer@${pgbouncer_digest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGBOUNCER_USERS: accounts posts reports moderation
+      ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
+      POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
+      REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}
+      MODERATION_DB_PASSWORD: $${MODERATION_DB_PASSWORD}
+    ports:
+      - "6432:6432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "accounts", "-d", "accounts"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
