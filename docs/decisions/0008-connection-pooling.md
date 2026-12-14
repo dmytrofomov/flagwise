@@ -60,5 +60,5 @@ Any transactional outbox with a durable inbox (MassTransit, NServiceBus or our o
 
 ## Follow-up
 
-- The moderation worker occasionally logs `Assessment worker failed (InvalidOperationException)` under load. The job waits for its lease (at least 60 s) before another attempt. Find the cause before scaling Moderation.
+- Fixed: the moderation worker logged `Assessment worker failed (InvalidOperationException)` under load because one claim could lease several jobs. The claim now selects its row in a materialized CTE ([step-up results](../../tests/load/README.md#step-up-capacity)).
 - Repeat the step-up test with replicas on separate hosts to find the next bottleneck.

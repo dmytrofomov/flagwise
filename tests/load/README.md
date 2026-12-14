@@ -66,6 +66,22 @@ One `e2-medium` VM (2 shared vCPUs, 4 GiB) in `europe-central2-a` ran all six co
 
 Capacity is about 30 reports/s. CPU saturates first: PostgreSQL, Reports, RabbitMQ and Moderation used the most. Memory stayed below 2.3 GiB. Plan on about 25 reports/s sustained, because shared-core machines can be throttled. A real model makes Moderation the bottleneck sooner, since each replica runs two assessment loops.
 
-Two failures came before CPU. Setup with 128 concurrent requests exhausted PostgreSQL's 100 connections and returned `500` (`53300`); [ADR 0008](../../docs/decisions/0008-connection-pooling.md) addresses this. One run at 20 reports/s also left 10 of 600 verdicts pending beyond 30 s after the Moderation worker logged `InvalidOperationException`; the job waits for its lease before another attempt.
+Two failures came before CPU. Setup with 128 concurrent requests exhausted PostgreSQL's 100 connections and returned `500` (`53300`); [ADR 0008](../../docs/decisions/0008-connection-pooling.md) addresses this. One run at 20 reports/s also left 10 of 600 verdicts pending beyond 30 s after the Moderation worker logged `InvalidOperationException`; the job waits for its lease before another attempt. The claim query could lease two jobs at once and then fail; it now selects its row in a materialized CTE.
+
+### Private staging, with PgBouncer
+
+Same VM with images from `bddee91` ([ADR 0008](../../docs/decisions/0008-connection-pooling.md)): EF through PgBouncer, Wolverine storage direct. One full run passed 5–20 reports/s and failed at 30.
+
+| Reports/s | HTTP p95 | Verdict p99 | Load average | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 5 | 160 | 556 | 4.8 | pass |
+| 10 | 109 | 586 | 4.5 | pass |
+| 15 | 62 | 370 | 4.6 | pass |
+| 20 | 90 | 533 | 6.7 | pass |
+| 30 | 3,044 | 13,809 | 12.5 | fail: rate, HTTP p95, verdict p99 |
+
+PostgreSQL peaked at 60 client connections, 35 of them EF through PgBouncer. A repeat at 30 reports/s met the HTTP gate (p95 192 ms) with 1 µs average pool wait but failed on verdicts (p99 61.6 s): the claim bug above stranded jobs for a full lease. CPU stayed at 92–96% with no steal, and PgBouncer used up to a third of one core. On this machine pooling bounds connections but does not raise throughput.
+
+With every container limited to 0.3 CPU locally, the old claim failed 24 times at 30 reports/s (verdict p99 60.7 s). The fixed claim had no failures and passed 10–40 reports/s with verdict p99 at most 1.6 s.
 
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).

@@ -15,15 +15,19 @@ public sealed partial class ModerationDbContext
     {
         var token = Guid.NewGuid();
         // One statement claims a due row. PostgreSQL releases the lock before the provider call.
+        // The CTE runs once. An IN (... LIMIT 1 SKIP LOCKED) subquery can be rescanned per outer row
+        // under a nested-loop plan and pick several rows when concurrent claimers change the locks.
         var rows = await Jobs.FromSql($"""
-            UPDATE "Jobs" SET "LeaseToken" = {token}, "AvailableAtUtc" = now() + {lease},
-                              "Attempts" = "Attempts" + 1
-            WHERE ("PostId", "ConfigurationId") IN (
+            WITH next AS MATERIALIZED (
                 SELECT "PostId", "ConfigurationId" FROM "Jobs"
                 WHERE "ConfigurationId" = {configurationId} AND "AvailableAtUtc" <= now()
                 ORDER BY "AvailableAtUtc", "PostId" LIMIT 1 FOR UPDATE SKIP LOCKED
             )
-            RETURNING *
+            UPDATE "Jobs" AS j SET "LeaseToken" = {token}, "AvailableAtUtc" = now() + {lease},
+                                   "Attempts" = j."Attempts" + 1
+            FROM next
+            WHERE j."PostId" = next."PostId" AND j."ConfigurationId" = next."ConfigurationId"
+            RETURNING j.*
             """).AsNoTracking().ToListAsync(ct);
         return rows.SingleOrDefault();
     }
