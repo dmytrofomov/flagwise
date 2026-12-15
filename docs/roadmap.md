@@ -27,7 +27,8 @@
 - [x] Move staging PostgreSQL, PgBouncer and RabbitMQ to a separate, disposable data VM ([ADR 0010](decisions/0010-staging-data-host.md)).
 - [x] Measure step-up capacity with the separate data VM ([results](../tests/load/README.md#private-staging-separate-data-vm)).
 - [x] Move staging RabbitMQ to its own broker VM ([ADR 0010](decisions/0010-staging-data-host.md#why-rabbitmq-has-its-own-vm)).
-- [ ] Measure step-up capacity with the broker VM, then with two service VMs, before enabling an autoscaler.
+- [x] Measure step-up capacity with the broker VM: 100 reports/s pass, 130 fail ([results](../tests/load/README.md#private-staging-separate-broker-vm)).
+- [ ] Measure with two service VMs and the load driver on its own host, before enabling an autoscaler.
 - [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
 - [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 

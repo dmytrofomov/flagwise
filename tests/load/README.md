@@ -114,4 +114,24 @@ The same run with a standard `e2-standard-2` data VM, images from `1642636`:
 | 80 | 97 | 2,756 | fail: verdict p99 |
 
 There were no errors and no stuck verdicts. The service VM's load average stayed below 4.1 including the driver. A separate trace at 80 reports/s found the data VM with no idle CPU, queries slowed from about 1 ms to 5 ms, and more than 100 ready moderation jobs waiting. PgBouncer waits averaged 1.4 ms and broker queues did not grow. RabbitMQ then moved to its own VM ([ADR 0010](../../docs/decisions/0010-staging-data-host.md#why-rabbitmq-has-its-own-vm)).
+
+### Private staging, separate broker VM
+
+Images from `2be2068`. The `e2-medium` service VM ran the four APIs and the driver, an `e2-standard-2` data VM ran PostgreSQL and PgBouncer, and an `e2-standard-2` broker VM ran RabbitMQ.
+
+| Reports/s | HTTP p95 | Verdict p99 | Service VM load | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 5 | 51 | 359 | 1.4 | pass |
+| 10 | 28 | 324 | 1.2 | pass |
+| 15 | 22 | 321 | 1.0 | pass |
+| 20 | 25 | 322 | 0.9 | pass |
+| 30 | 27 | 329 | 1.0 | pass |
+| 40 | 29 | 351 | 1.8 | pass |
+| 50 | 33 | 357 | 2.3 | pass |
+| 60 | 50 | 629 | 3.7 | pass |
+| 80 | 49 | 385 | 3.8 | pass |
+| 100 | 67 | 518 | 5.0 | pass |
+| 130 | 776 | 12,177 | 5.8 | fail: HTTP p95, verdict p99 |
+
+There were no errors and no stuck verdicts. Through 130 reports/s the data VM's load average peaked at 4.3 and the broker VM's at 2.1, both on two vCPUs. The service VM, which also runs the driver, reached 5.8 on its two shared vCPUs, with Reports at 77% and Moderation at 55% of one core. Both the service VM and the data VM are near their limits at 130.
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).
