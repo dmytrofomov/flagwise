@@ -135,3 +135,21 @@ Images from `2be2068`. The `e2-medium` service VM ran the four APIs and the driv
 
 There were no errors and no stuck verdicts. Through 130 reports/s the data VM's load average peaked at 4.3 and the broker VM's at 2.1, both on two vCPUs. The service VM, which also runs the driver, reached 5.8 on its two shared vCPUs, with Reports at 77% and Moderation at 55% of one core. Both the service VM and the data VM are near their limits at 130.
 Local image IDs (short) were `777712999ebf` (Accounts), `c8a982a5b279` (Posts), `bbdb9ec0e707` (Reports), `f48cbe5f5e22` (Moderation), `06cad38a5d9f` (PostgreSQL) and `d74949457982` (RabbitMQ).
+
+### Private staging, autoscaled service VMs
+
+Images from `10cc91f` ([ADR 0011](../../docs/decisions/0011-staging-autoscaling.md)). Service, data, broker and driver VMs were each `e2-standard-2`. The driver sent requests through the load balancer. Each group size was fixed, and a discarded warm-up at 10, 20, 40 and 60 reports/s preceded each run. Latencies are in milliseconds.
+
+| Service VMs | 60/s HTTP p95 / verdict p99 | 80/s | 100/s | 130/s | Data VM peak load |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 36 / 374 | 43 / 472 | 70 / 856 | 81 / **9,014** | 4.2 |
+| 2 | 41 / 347 | 60 / 474 | 80 / 620 | 244 / **6,902** | 11.0 |
+| 3 | 31 / 332 | 100 / 1,303 | 46 / 358 | 123 / **2,107** | 12.2 |
+
+Every size passed 100 and failed only the verdict gate at 130. There were no errors and no stuck verdicts. More service VMs shortened the verdict delay but did not raise capacity.
+
+Without the warm-up, every size failed its first step at 60 reports/s with low CPU. Freshly started APIs are slow at first.
+
+**Sustained load.** 100 reports/s for 15 minutes with the autoscaler at one to three VMs: no errors, HTTP p95 78 ms, verdict p50 184 ms, but verdict p99 25 s, which fails the gate. The 30-second steps therefore overstate sustained capacity. The data VM stayed at 82–95% CPU from the third minute, the broker at about 43% and the driver at 11–16%. When the late verdicts occurred was not recorded.
+
+**Scaling.** The group went from one VM to two while the driver was still creating users and posts, and to three five minutes later. A new VM was healthy two to three minutes after it was added. With three VMs, their average CPU settled at 46%. After the load ended the group dropped to two VMs after 10 minutes and to one after 20.

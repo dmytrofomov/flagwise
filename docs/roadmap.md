@@ -29,7 +29,8 @@
 - [x] Move staging RabbitMQ to its own broker VM ([ADR 0010](decisions/0010-staging-data-host.md#why-rabbitmq-has-its-own-vm)).
 - [x] Measure step-up capacity with the broker VM: 100 reports/s pass, 130 fail ([results](../tests/load/README.md#private-staging-separate-broker-vm)).
 - [x] Define an autoscaled service VM group, an internal load balancer and a load driver VM ([ADR 0011](decisions/0011-staging-autoscaling.md)).
-- [ ] Measure fixed groups of one, two and three service VMs from the load driver VM, then observe scale-out and scale-in under sustained load.
+- [x] Measure fixed groups of one, two and three service VMs, then observe scale-out and scale-in under sustained load: the data VM limits all three near 100 reports/s ([results](../tests/load/README.md#private-staging-autoscaled-service-vms)).
+- [ ] Reduce database CPU per report or enlarge the data VM, then repeat the sustained run at 100 reports/s.
 - [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
 - [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 

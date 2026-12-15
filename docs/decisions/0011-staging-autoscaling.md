@@ -1,6 +1,6 @@
 # ADR 0011 · Autoscaled service VMs on staging
 
-**Accepted.** Private staging runs the four APIs on a managed group of identical VMs behind an internal load balancer. Google Compute Engine adds or removes VMs to hold average CPU near 60%, from one VM to three. Capacity with two and three VMs is not measured yet.
+**Accepted.** Private staging runs the four APIs on a managed group of identical VMs behind an internal load balancer. Google Compute Engine adds or removes VMs to hold average CPU near 60%, from one VM to three. Scaling works in both directions, but the data VM limits capacity: one, two and three VMs all pass 100 reports per second and fail at 130 ([results](../../tests/load/README.md#private-staging-autoscaled-service-vms)).
 
 ## Context
 
@@ -34,7 +34,8 @@ Each service VM can open 44 direct PostgreSQL connections: four durability pools
 
 - CPU does not show a moderation backlog caused by slow inference. Staging uses the offline assessor, so CPU follows the load. Add a signal for due jobs before enabling a remote model.
 - A new VM takes minutes to serve because it installs Docker and pulls images. The autoscaler answers sustained load, not short bursts. A prebuilt VM image would shorten this.
-- The data VM reached a load average of 4.3 on two vCPUs at 130 reports per second. It is likely the next limit, and more service VMs will not raise it.
+- More service VMs lower latency and add redundancy, but not throughput. The data VM ran at 82–95% CPU during 15 minutes at 100 reports per second, and verdict p99 reached 25 seconds. Reduce database work per report or enlarge the data VM before raising the group limit.
+- New APIs answer slowly until they warm up, and the load balancer sends them traffic as soon as they are ready.
 - The load balancer assigns connections, not requests. A client that keeps its connections open does not reach new VMs until it reconnects.
 - The staging project's quota is 12 vCPUs across all regions. Three service VMs with the data, broker and driver VMs use all 12, which leaves no room for the extra rollout VM. Stop the load driver before a release, or raise the quota.
 - A release replaces every service VM, even when one API changed.
