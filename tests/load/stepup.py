@@ -9,6 +9,7 @@ Environment:
   STEPS         comma-separated reports per second (default 5,10,15,20,30,40,50,60,80,100,130,160,200)
   DURATION      seconds per step (default 30)
   DRAIN         seconds to wait for verdicts after each step (default 90)
+  HOST          API host or load balancer address (default 127.0.0.1)
   BASE_PORT     Accounts port; Posts, Reports and Moderation follow (default 5101)
   PREP_WORKERS  concurrent requests while creating users and posts (default 8)
   STATS         command prefix for container stats, for example "docker" or "sudo docker" (default off)
@@ -23,6 +24,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+HOST = os.getenv("HOST", "127.0.0.1")
 BASE_PORT = int(os.getenv("BASE_PORT", "5101"))
 PORTS = {service: BASE_PORT + service - 1 for service in range(1, 5)}
 STEPS = [int(x) for x in os.getenv("STEPS", "5,10,15,20,30,40,50,60,80,100,130,160,200").split(",")]
@@ -47,7 +49,7 @@ def api(service, method, path, body=None, user=None):
     for attempt in (1, 2):
         conn = conns.get(service)
         if conn is None:
-            conn = conns[service] = http.client.HTTPConnection("127.0.0.1", PORTS[service], timeout=10)
+            conn = conns[service] = http.client.HTTPConnection(HOST, PORTS[service], timeout=10)
         try:
             conn.request(method, "/" + path, data, headers)
             response = conn.getresponse()

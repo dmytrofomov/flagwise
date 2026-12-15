@@ -1,17 +1,17 @@
 # Deploy to Google Cloud with Terraform
 
-The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs on a service VM, PostgreSQL and PgBouncer on a data VM, and RabbitMQ on a broker VM ([ADR 0010](../docs/decisions/0010-staging-data-host.md)). Artifact Registry stores the images. Staging data is disposable: it lives on the data and broker VMs' boot disks and is lost when a VM is replaced. Every VM reads credentials from Secret Manager at startup.
+The optional [deployment workflow](../.github/workflows/deploy.yml) runs the four APIs on an autoscaled group of service VMs ([ADR 0011](../docs/decisions/0011-staging-autoscaling.md)), PostgreSQL and PgBouncer on a data VM, and RabbitMQ on a broker VM ([ADR 0010](../docs/decisions/0010-staging-data-host.md)). Artifact Registry stores the images. Staging data is disposable: it lives on the data and broker VMs' boot disks and is lost when a VM is replaced. The service, data and broker VMs read credentials from Secret Manager at startup.
 
-For future multi-replica deployments, see [ADR 0007](../docs/decisions/0007-horizontal-scaling.md).
+For scaling beyond one zone, see [ADR 0007](../docs/decisions/0007-horizontal-scaling.md).
 
-Keep the APIs private. Anyone able to reach them can supply an identity or support role. Every VM has an external IP for egress. The only configured ingress is IAP for SSH and the four API ports on the service VM, IAP for SSH on the data and broker VMs, PostgreSQL and PgBouncer on the data VM, and RabbitMQ on the broker VM, both from the service VM's network tag. This is a single-zone synthetic staging stack.
+Keep the APIs private. Anyone able to reach them can supply an identity or support role. Every VM except the load driver has an external IP for egress. The only configured ingress is IAP for SSH on every VM and for the four API ports on the service VMs, Google's health checkers and the load driver for those API ports, and PostgreSQL, PgBouncer and RabbitMQ from the service VMs' network tag. This is a single-zone synthetic staging stack.
 
 ## Layout
 
 | Folder | What | Applied by | State |
 |---|---|---|---|
 | `bootstrap/` | APIs, state bucket, VM and deployer service accounts, keyless GitHub login (Workload Identity Federation) | Project administrator, once | Local file, git-ignored |
-| `app/` | Artifact Registry, secrets, network and firewall, static IP, service VM, data and broker VMs with fixed internal addresses | GitHub Actions (or you) | GCS bucket from `bootstrap/` |
+| `app/` | Artifact Registry, secrets, network and firewall, service VM group with autoscaler and internal load balancer, data and broker VMs with fixed internal addresses, load driver VM | GitHub Actions (or you) | GCS bucket from `bootstrap/` |
 
 Bootstrap owns project IAM. The deployer has broad compute, registry and secret privileges. Use a dedicated project and protect the GitHub staging environment.
 
@@ -53,7 +53,7 @@ Dispatch **Deploy to Google Cloud** on `main`. Select `all` for the first releas
 
 1. Read the previous digest map from state. Bootstrap Artifact Registry if needed. Build and push [PgBouncer](../docker/pgbouncer) and only the selected services. Save `previous.json`, `release.json` and `pgbouncer.txt` in the `staging-revisions` artifact. The APIs reach PostgreSQL through PgBouncer for EF and directly for Wolverine storage and migrations ([ADR 0008](../docs/decisions/0008-connection-pooling.md)).
 2. Run the exact images and matching migration jobs in a disposable Compose project. Verify running revisions, [the report-to-block flow](../demo.ps1), broker recovery and [database restore](../tests/deployment/recovery.py).
-3. Apply the saved plan. Run VM startup over IAP, compare all four running image references, check startup, liveness and readiness, then repeat the synthetic flow over IAP. It creates persistent synthetic records.
+3. Apply the saved plan, which also starts stopped data and broker VMs. Run their startup over IAP. Wait for the group to replace its VMs, then compare the running image references and check readiness on each one and behind the load balancer. Repeat the synthetic flow over IAP on one VM. It creates persistent synthetic records.
 
 A Terraform output describes desired state. A failed post-deployment check requires investigation before another release. On first provisioning, verify reboot recovery separately by repeating the checks after a controlled VM restart.
 
@@ -63,22 +63,35 @@ Check [schema and event compatibility](../docs/operations.md#upgrade-a-database)
 
 ## Use it
 
-Use the generated IAP commands to forward local ports 5101–5104.
+Use the generated IAP commands to forward local ports 5101–5104. Replace `SERVICE_VM` with a current VM name.
 
 ```
 cd terraform/app
+terraform output list_service_vms_command
 terraform output iap_tunnel_commands
 ```
 
-Run each tunnel for ports 5101–5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the VM. Forward it through SSH instead, replacing the project and zone as needed.
+Run each tunnel for ports 5101–5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the broker VM, `forum-reports-mq`. Forward it through SSH instead, replacing the project and zone as needed.
 
 ```sh
-gcloud compute ssh forum-reports --project PROJECT_ID --zone europe-central2-a --tunnel-through-iap -- -N -L 127.0.0.1:15672:127.0.0.1:15672
+gcloud compute ssh forum-reports-mq --project PROJECT_ID --zone europe-central2-a --tunnel-through-iap -- -N -L 127.0.0.1:15672:127.0.0.1:15672
 ```
 
-The management UI runs on the broker VM, `forum-reports-mq`; use that name in the command above. The management user is `forum`. The password is in Secret Manager (`forum-reports-rabbitmq-password`). Open `psql` on the data VM, `forum-reports-db`, with `sudo docker compose -f /opt/forum-reports-db/docker-compose.yml exec postgres psql -U forum`.
+The management user is `forum`. The password is in Secret Manager (`forum-reports-rabbitmq-password`). Open `psql` on the data VM, `forum-reports-db`, with `sudo docker compose -f /opt/forum-reports-db/docker-compose.yml exec postgres psql -U forum`.
 
 To empty every queue and database while the services keep running, run the command from `terraform output data_reset_command`. It runs [`reset-data.sh`](../docker/reset-data/reset-data.sh) on the broker VM, then on the data VM. The script keeps the schema and Wolverine's node tables.
+
+## Pause staging
+
+The autoscaler replaces service VMs that are stopped by hand, so turn it off and empty the group first.
+
+```sh
+gcloud compute instance-groups managed stop-autoscaling forum-reports-api --zone europe-central2-a
+gcloud compute instance-groups managed resize forum-reports-api --size 0 --zone europe-central2-a
+gcloud compute instances stop forum-reports-db forum-reports-mq forum-reports-driver --zone europe-central2-a
+```
+
+Disks and load balancer rules are still charged. To resume, dispatch the deployment workflow. It starts the data and broker VMs and turns the autoscaler back on. Start the load driver by hand when needed.
 
 ## Run Terraform locally
 
@@ -88,13 +101,14 @@ After the first deployment, copy [the app variables](app/terraform.tfvars.exampl
 cd terraform/app
 terraform init -backend-config="bucket=$TF_STATE_BUCKET"
 export TF_VAR_image_digests="$(terraform output -json image_digests)"
+export TF_VAR_pgbouncer_digest="$(terraform output -raw pgbouncer_digest)"
 terraform plan
 ```
 
 ## Operating notes
 
-- Inspect startup with `sudo journalctl -u google-startup-scripts`. For service logs use `sudo docker compose -f /opt/forum-reports/docker-compose.yml logs -f reports` on the VM.
-- PostgreSQL stores data under `/var/lib/forum-data` on the data VM's boot disk, RabbitMQ under `/var/lib/forum-mq` on the broker VM's, both without snapshots. Replacing the data VM starts empty databases; the next deploy migrates them. The service VM's start-up waits up to ten minutes for each port on the data and broker VMs.
+- Inspect startup with `sudo journalctl -u google-startup-scripts`. For service logs use `sudo docker compose -f /opt/forum-reports/docker-compose.yml logs -f reports` on a service VM.
+- PostgreSQL stores data under `/var/lib/forum-data` on the data VM's boot disk, RabbitMQ under `/var/lib/forum-mq` on the broker VM's, both without snapshots. Replacing the data VM starts empty databases; the next deploy migrates them. A service VM's start-up waits up to ten minutes for each port on the data and broker VMs.
 - Changing a secret alone does not rotate existing database or broker accounts. Coordinate changes in PostgreSQL or RabbitMQ with Secret Manager and the consuming services. Preserve queues and verify delivery after rotation.
 - Tagged revisions are retained. Review storage costs and prune only versions outside the deployed and rollback sets.
 - The former `forum-reports-data` disk and its snapshot schedule were removed from Terraform state without deletion. Delete them in the console or with `gcloud compute disks delete forum-reports-data --zone europe-central2-a` when no longer needed. Remove application resources before bootstrap resources. Check retained disks, snapshots and state buckets for ongoing charges.

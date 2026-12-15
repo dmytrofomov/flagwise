@@ -63,7 +63,7 @@ run "staging" {
       toset(google_compute_firewall.broker.source_tags) == toset(["forum-reports"]) &&
       toset(google_compute_firewall.broker.target_tags) == toset(["forum-reports-mq"]) &&
       toset(one(google_compute_firewall.broker.allow).ports) == toset(["5672"]) &&
-      toset(google_compute_firewall.iap_ssh_data.target_tags) == toset(["forum-reports-db", "forum-reports-mq"]) &&
+      toset(google_compute_firewall.iap_ssh_data.target_tags) == toset(["forum-reports-db", "forum-reports-mq", "forum-reports-driver"]) &&
       toset(one(google_compute_firewall.iap_ssh_data.allow).ports) == toset(["22"])
     )
     error_message = "Only the service VM reaches the data and broker ports; IAP reaches SSH only."
@@ -75,12 +75,81 @@ run "staging" {
   }
 }
 
+run "service_group" {
+  command = plan
+
+  # Direct connections per VM: four durability pools of 10 and four advisory locks. PgBouncer adds
+  # 4 x 10, and 30 stay free for migrations and administration (ADR 0008).
+  assert {
+    condition = (
+      (var.max_replicas + google_compute_instance_group_manager.service.update_policy[0].max_surge_fixed) * 44 + 40 + 30
+      <= tonumber(trimprefix(yamldecode(local.data_compose).services.postgres.command[2], "max_connections="))
+    )
+    error_message = "The largest group plus its rollout surge must fit PostgreSQL's connection budget."
+  }
+
+  assert {
+    condition = alltrue([
+      for name in keys(var.image_digests) :
+      strcontains(yamldecode(local.compose).services[name].environment.ConnectionStrings__Durability, "Maximum Pool Size=10;")
+    ])
+    error_message = "The connection budget assumes durability pools of 10."
+  }
+
+  assert {
+    condition = (
+      google_compute_instance_group_manager.service.update_policy[0].max_unavailable_fixed == 0 &&
+      google_compute_autoscaler.service.autoscaling_policy[0].min_replicas == 1 &&
+      google_compute_autoscaler.service.autoscaling_policy[0].max_replicas == 3
+    )
+    error_message = "A rollout keeps capacity, and the group scales from one to three VMs."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, port in local.api_ports :
+      google_compute_forwarding_rule.api[name].load_balancing_scheme == "INTERNAL" &&
+      tolist(google_compute_forwarding_rule.api[name].ports) == tolist([port]) &&
+      google_compute_region_health_check.ready[name].http_health_check[0].port == tonumber(port) &&
+      google_compute_region_health_check.ready[name].http_health_check[0].request_path == "/health/ready" &&
+      contains(yamldecode(local.compose).services[name].ports, "${port}:8080")
+    ])
+    error_message = "Each API has an internal forwarding rule that follows its own readiness."
+  }
+
+  assert {
+    condition = (
+      toset(google_compute_firewall.health_checks.source_ranges) == toset(["35.191.0.0/16", "130.211.0.0/22"]) &&
+      toset(google_compute_firewall.driver.source_tags) == toset(["forum-reports-driver"]) &&
+      length(google_compute_instance.driver.network_interface[0].access_config) == 0
+    )
+    error_message = "Only health checkers and the load driver reach the APIs inside the network."
+  }
+}
+
+run "too_many_replicas" {
+  command = plan
+  variables {
+    max_replicas = 4
+  }
+  expect_failures = [var.max_replicas]
+}
+
+run "min_above_max" {
+  command = plan
+  variables {
+    min_replicas = 3
+    max_replicas = 2
+  }
+  expect_failures = [google_compute_autoscaler.service]
+}
+
 run "missing_manifest" {
   command = plan
   variables {
     image_digests = {}
   }
-  expect_failures = [google_compute_instance.this]
+  expect_failures = [google_compute_instance_template.service]
 }
 
 run "missing_pgbouncer" {

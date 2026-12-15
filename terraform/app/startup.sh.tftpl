@@ -1,8 +1,8 @@
 #!/bin/bash
-# VM start-up script, rendered by Terraform. Runs on every boot and on every deploy
-# (sudo google_metadata_script_runner startup), so each step must be safe to repeat.
+# Service VM start-up script, rendered by Terraform into the instance template (ADR 0011). Runs on
+# every boot, so each step must be safe to repeat. Several VMs can run the migration jobs at once.
 set -euo pipefail
-# Serialize first boot and the release runner.
+# Serialize first boot and a manual re-run.
 exec 9>/run/forum-reports-startup.lock
 flock -w 600 9
 
@@ -11,15 +11,6 @@ METADATA=http://metadata.google.internal/computeMetadata/v1
 # PostgreSQL and PgBouncer run on the data VM, RabbitMQ on the broker VM (ADR 0010).
 DATA_HOST=${data_host}
 BROKER_HOST=${broker_host}
-
-# Hosts created before ADR 0010 mounted a data disk and made Docker require it. The disk is detached,
-# so drop that dependency, or Docker stays down and never starts after a reboot.
-if [ -e /etc/systemd/system/docker.service.d/require-data-disk.conf ] || grep -q 'LABEL=forumdata' /etc/fstab; then
-  rm -f /etc/systemd/system/docker.service.d/require-data-disk.conf
-  sed -i '/LABEL=forumdata/d' /etc/fstab
-  umount -l /mnt/data 2>/dev/null || true
-  systemctl daemon-reload
-fi
 
 # 1. Docker and the compose plugin, both from Ubuntu's own archive.
 if ! docker compose version >/dev/null 2>&1; then
@@ -66,4 +57,9 @@ for endpoint in "$DATA_HOST:5432" "$DATA_HOST:6432" "$BROKER_HOST:5672"; do
   (exec 3<>"/dev/tcp/$${endpoint%:*}/$${endpoint#*:}") 2>/dev/null || { echo "$endpoint is unreachable" >&2; exit 1; }
 done
 cd "$APP_DIR"
-docker compose up -d --pull missing --remove-orphans
+# A deploy can restart PostgreSQL or RabbitMQ while this VM boots, so retry failed migration jobs.
+for attempt in 1 2 3 4 5; do
+  docker compose up -d --pull missing --remove-orphans && break
+  [ "$attempt" -lt 5 ] || exit 1
+  sleep 15
+done

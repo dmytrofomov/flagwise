@@ -22,7 +22,7 @@ With connections bounded, the same VM sustained about 30 reports per second in t
 
 [`MessagingExtensions.DurabilityConnection`](../../src/BuildingBlocks/Messaging/MessagingExtensions.cs) falls back to `Db` when `Durability` is absent, so tests and single-connection hosts keep working. Each connection string sets `Application Name` to `<service>-ef` or `<service>-durability` for `pg_stat_activity`.
 
-[PgBouncer](../../docker/pgbouncer) is built from Debian's package on the official `debian:trixie-slim` image and runs as a non-root user. It generates its configuration at start-up, authenticates with SCRAM from a user list built from the existing `<ROLE>_DB_PASSWORD` variables, keeps `default_pool_size = 10` per database and role, and supports protocol-level prepared statements. PostgreSQL allows 200 connections.
+[PgBouncer](../../docker/pgbouncer) is built from Debian's package on the official `debian:trixie-slim` image and runs as a non-root user. It generates its configuration at start-up, authenticates with SCRAM from a user list built from the existing `<ROLE>_DB_PASSWORD` variables, keeps `default_pool_size = 10` per database and role, and supports protocol-level prepared statements. PostgreSQL allows 200 connections locally and 250 on staging.
 
 ### Why Wolverine bypasses PgBouncer
 
@@ -44,7 +44,7 @@ Any transactional outbox with a durable inbox (MassTransit, NServiceBus or our o
 
    `PgBouncer pools (databases × roles × default_pool_size) + (max replicas + rollout surge) × Σ durability pools + migrations + superuser reserve ≤ max_connections`
 
-   Today: `4 × 10 + replicas × 4 × 10 + reserve`. One replica per service uses about 80. Three replicas reach about 160 of 200.
+   Each replica set adds four durability pools of ten and four advisory-lock connections: `4 × 10 + (replicas + surge) × 44 + reserve`. Staging's three VMs, one surge VM and a reserve of 30 need 246 of 250 ([ADR 0011](0011-staging-autoscaling.md)).
 
 ## Verification
 

@@ -43,13 +43,13 @@ All runs met the latency gates at 5 reports/s. They do not establish peak throug
 
 ## Step-up capacity
 
-[`stepup.py`](stepup.py) raises the rate in 30-second steps until a gate fails: achieved rate below 95%, any HTTP error, p95 above 250 ms, verdict p99 above 2 s, more than 1% of verdicts later than 30 s, or reports still pending after the drain. The last passing step is the capacity. Names are unique per run, so it can repeat on a populated database. Run it on the host that serves the APIs, or through tunnels on ports 5101–5104.
+[`stepup.py`](stepup.py) raises the rate in 30-second steps until a gate fails: achieved rate below 95%, any HTTP error, p95 above 250 ms, verdict p99 above 2 s, more than 1% of verdicts later than 30 s, or reports still pending after the drain. The last passing step is the capacity. Names are unique per run, so it can repeat on a populated database. Run it on the host that serves the APIs, or through tunnels on ports 5101–5104. On staging, run it on the load driver VM with `HOST=10.10.0.20`, the load balancer. Use `DURATION=600` or longer to see the autoscaler act.
 
 ```sh
 STATS="docker" python tests/load/stepup.py
 ```
 
-Set `STEPS`, `DURATION`, `DRAIN` and `BASE_PORT` to change the schedule. Setup uses eight concurrent requests (`PREP_WORKERS`). The script creates users, posts and reports that stay in the databases.
+Set `STEPS`, `DURATION`, `DRAIN`, `HOST` and `BASE_PORT` to change the schedule. Setup uses eight concurrent requests (`PREP_WORKERS`). The script creates users, posts and reports that stay in the databases.
 
 ### Private staging, before connection pooling
 

@@ -6,7 +6,7 @@ services:
   postgres:
     image: postgres:18
     # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.
-    command: ["postgres", "-c", "max_connections=200"]
+    command: ["postgres", "-c", "max_connections=250"]
     stop_grace_period: 60s
     restart: unless-stopped
     environment:

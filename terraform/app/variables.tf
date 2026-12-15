@@ -49,9 +49,59 @@ variable "pgbouncer_digest" {
 }
 
 variable "machine_type" {
-  description = "Machine type for the service VM, which runs the four APIs."
+  description = "Machine type for each service VM, which runs the four APIs. Shared-core types throttle below full CPU, which hides load from the autoscaler."
   type        = string
-  default     = "e2-medium"
+  default     = "e2-standard-2"
+}
+
+variable "min_replicas" {
+  description = "Fewest service VMs. Set it equal to max_replicas for a fixed-size capacity test."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.min_replicas >= 1 && floor(var.min_replicas) == var.min_replicas
+    error_message = "Use a whole number of at least 1."
+  }
+}
+
+variable "max_replicas" {
+  description = "Most service VMs. PostgreSQL's connection budget allows three plus one during a rollout (ADR 0008)."
+  type        = number
+  default     = 3
+
+  validation {
+    condition     = var.max_replicas >= 1 && var.max_replicas <= 3 && floor(var.max_replicas) == var.max_replicas
+    error_message = "Use 1 to 3. Raise max_connections and recompute the ADR 0008 budget before allowing more."
+  }
+}
+
+variable "cpu_target" {
+  description = "Average service VM CPU the autoscaler aims for."
+  type        = number
+  default     = 0.6
+
+  validation {
+    condition     = var.cpu_target >= 0.3 && var.cpu_target <= 0.9
+    error_message = "Use 0.3 to 0.9."
+  }
+}
+
+variable "api_host_ip" {
+  description = "Static internal address of the API load balancer inside the 10.10.0.0/24 subnet."
+  type        = string
+  default     = "10.10.0.20"
+
+  validation {
+    condition     = can(regex("^10\\.10\\.0\\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-3])$", var.api_host_ip))
+    error_message = "Use a host address inside 10.10.0.0/24, from .2 to .253."
+  }
+}
+
+variable "driver_machine_type" {
+  description = "Machine type for the load driver VM."
+  type        = string
+  default     = "e2-standard-2"
 }
 
 variable "data_machine_type" {
