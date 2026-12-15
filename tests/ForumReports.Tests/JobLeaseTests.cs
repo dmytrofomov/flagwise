@@ -1,6 +1,7 @@
 using ForumReports.BrokerTests;
 using Microsoft.EntityFrameworkCore;
 using Moderation.Api;
+using Npgsql;
 
 namespace ForumReports.Tests;
 
@@ -70,5 +71,65 @@ public sealed class JobLeaseTests : IAsyncLifetime
         Assert.Equal(0, await db.ScheduleRetryAsync(_job, TimeSpan.FromSeconds(4), default));
         Assert.Equal(0, await db.DeleteOwnedJobAsync(_job, default));
         Assert.Equal(1, await db.Jobs.CountAsync());
+    }
+
+    [Fact]
+    public async Task Prepared_statements_survive_a_migration_that_adds_columns()
+    {
+        // One pooled session that prepares on first use, as the EF connection strings do (ADR 0008).
+        var pooled = new NpgsqlConnectionStringBuilder(_connection)
+        {
+            Pooling = true, MaxPoolSize = 1, MaxAutoPrepare = 10, AutoPrepareMinUsages = 1, NoResetOnClose = true,
+        }.ConnectionString;
+        await using var db = new ModerationDbContext(
+            new DbContextOptionsBuilder<ModerationDbContext>().UseNpgsql(pooled).Options);
+        try
+        {
+            var post = Guid.NewGuid();
+            await db.RememberPostAsync(post, Guid.NewGuid(), "content", default);
+            await db.EnsureJobsAsync([post], "c", default);
+            for (var i = 0; i < 2; i++)
+            {
+                await db.LockPostAsync(post, default);
+                Assert.Single(await db.ClaimAsync("c", TimeSpan.Zero, 1, default));
+            }
+
+            await using (var migration = Open())
+                await migration.Database.ExecuteSqlRawAsync("""
+                    ALTER TABLE "Posts" ADD COLUMN "Added" int; ALTER TABLE "Jobs" ADD COLUMN "Added" int
+                    """);
+
+            await db.LockPostAsync(post, default);
+            Assert.Single(await db.ClaimAsync("c", TimeSpan.Zero, 1, default));
+        }
+        finally
+        {
+            await using var connection = new NpgsqlConnection(pooled);
+            NpgsqlConnection.ClearPool(connection);
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_batch_claims_respect_the_limit_and_never_share_a_job()
+    {
+        await using (var db = Open())
+            await db.EnsureJobsAsync([.. Enumerable.Range(0, 100).Select(_ => Guid.NewGuid())], "batch", default);
+
+        var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+        {
+            await using var db = Open();
+            var mine = new List<AssessmentJob>();
+            while (await db.ClaimAsync("batch", TimeSpan.FromMinutes(1), 7, default) is { Count: > 0 } batch)
+            {
+                Assert.InRange(batch.Count, 1, 7);
+                mine.AddRange(batch);
+            }
+            return mine;
+        }));
+
+        var jobs = claims.SelectMany(c => c).ToList();
+        Assert.Equal(100, jobs.Count);
+        Assert.Equal(100, jobs.Select(j => j.PostId).Distinct().Count());
+        Assert.All(jobs, j => Assert.Equal(1, j.Attempts));
     }
 }

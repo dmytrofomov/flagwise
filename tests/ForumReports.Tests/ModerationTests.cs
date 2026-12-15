@@ -4,6 +4,7 @@ using System.Text.Json;
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
+using Wolverine;
 using Moderation.Api;
 
 namespace ForumReports.Tests;
@@ -135,33 +136,144 @@ public class ModerationTests
         var author = await forum.CreateUserAsync();
         var post = await forum.CreatePostAsync(author, Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
+        var early = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, Guid.NewGuid(), "reason", true);
         var missing = await Assert.ThrowsAsync<ProjectionNotReadyException>(() =>
-            forum.DeliverAsync(new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, Guid.NewGuid(), "reason", true)));
+            forum.DeliverToModerationAsync(new AssessReportLater(early)));
         Assert.Equal("moderation.posts", missing.Projection);
-        await Assert.ThrowsAsync<MessageRejectedException>(() =>
-            forum.DeliverAsync(new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true)));
+        var mismatch = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true);
+        await Assert.ThrowsAsync<MessageRejectedException>(() => forum.DeliverToModerationAsync(new AssessReportLater(mismatch)));
+        Assert.Equal(mismatch, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(mismatch))).PoisonItems));
         var verdict = new ReportAssessed(Guid.NewGuid(), author, "unknown", null, "why", "fake", "1");
-        await Assert.ThrowsAsync<MessageRejectedException>(() => forum.DeliverAsync(verdict));
+        Assert.Equal(verdict, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(verdict))).PoisonItems));
         Assert.Empty(forum.Published<ReportAssessed>());
     }
 
     // Posts and Reports publish independently, so Moderation can see a report before its post.
     [Fact]
-    public async Task Report_that_arrives_before_its_post_is_assessed_on_redelivery()
+    public async Task Report_that_arrives_before_its_post_is_assessed_once_the_post_arrives()
     {
         await using var forum = new ForumSystem(true);
         var author = await forum.CreateUserAsync();
         var post = Guid.NewGuid();
         var report = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true);
 
-        await Assert.ThrowsAsync<ProjectionNotReadyException>(() => forum.DeliverAsync(report));
+        await forum.DeliverAsync(report);
         Assert.Equal(0, await forum.WithModerationDbAsync(db => db.Reports.CountAsync()));
 
+        // No redelivery: the report waits in the durable inbox and retries by itself.
         await forum.DeliverAsync(new PostCreated(post, author, Flood));
-        await forum.DeliverAsync(report);
 
         await ForumSystem.EventuallyAsync(() => Task.FromResult(
             forum.Published<ReportAssessed>().Any(a => a.ReportId == report.ReportId && a.Verdict == "valid")));
+    }
+
+    [Fact]
+    public async Task One_batch_commits_good_reports_and_separates_early_and_rejected_ones()
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        var post = await forum.CreatePostAsync(author, Flood);
+        await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
+        var latePost = Guid.NewGuid();
+        ReportSubmitted For(Guid postId, Guid reported) => new(Guid.NewGuid(), Guid.NewGuid(), reported, postId, "reason", true);
+        var good = For(post, author);
+        var early = For(latePost, author);
+        var mismatch = For(post, Guid.NewGuid());
+
+        var partial = await Assert.ThrowsAsync<ApplyItemException>(() =>
+            forum.DeliverToModerationAsync(new[] { good, early, mismatch, good }));
+
+        Assert.Equal(mismatch, Assert.Single(partial.PoisonItems));
+        Assert.Equal(NonPoisonItems.AckAll, partial.Disposition);
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Any(a => a.ReportId == good.ReportId)));
+        await forum.DeliverAsync(new PostCreated(latePost, author, Flood));
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Any(a => a.ReportId == early.ReportId)));
+        Assert.DoesNotContain(forum.Published<ReportAssessed>(), a => a.ReportId == mismatch.ReportId);
+    }
+
+    [Fact]
+    public async Task Many_waiting_reports_are_answered_in_shared_messages_and_an_unknown_verdict_spares_the_others()
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        var post = Guid.NewGuid();
+        await forum.DeliverAsync(new PostCreated(post, author, Flood));
+        var reports = Enumerable.Range(0, 250)
+            .Select(_ => new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true)).ToArray();
+        await forum.DeliverToModerationAsync(reports);
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Count() == 250));
+        Assert.Equal([50, 100, 100], forum.Published<ReportsAssessed>().Select(m => m.Verdicts.Length).Order());
+        Assert.Equal(reports.Select(r => r.ReportId).Order(), forum.Published<ReportAssessed>().Select(v => v.ReportId).Order());
+
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        await forum.WithReportsDbAsync(async db =>
+        {
+            foreach (var id in ids)
+                db.Reports.Add(new Reports.Core.Report { Id = id, ReporterId = Guid.NewGuid(), ReportedUserId = author,
+                    PostId = post, Reason = "reason", Status = "pending", CreatedAtUtc = DateTime.UtcNow });
+            return await db.SaveChangesAsync();
+        });
+        ReportAssessed Verdict(Guid id, string verdict) => new(id, author, verdict, "R1", "test", "fake", "1");
+        var mixed = new ReportsAssessed([Verdict(ids[0], "valid"), Verdict(Guid.NewGuid(), "unknown")]);
+        var clean = new ReportsAssessed([Verdict(ids[1], "valid"), Verdict(ids[0], "valid")]);
+        var partial = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToReportsAsync(new[] { mixed, clean }));
+        Assert.Same(mixed, Assert.Single(partial.PoisonItems));
+        Assert.Equal(2, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
+    }
+
+    [Fact]
+    public async Task Submissions_sharing_a_message_are_assessed_even_if_one_of_them_is_rejected()
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        var post = Guid.NewGuid();
+        await forum.DeliverAsync(new PostCreated(post, author, Flood));
+        ReportSubmitted Submission(Guid reported) => new(Guid.NewGuid(), Guid.NewGuid(), reported, post, "reason", true);
+        var good = new[] { Submission(author), Submission(author), Submission(author) };
+        var mixed = new ReportsSubmitted([good[0], Submission(Guid.NewGuid()), good[1]]);
+        var clean = new ReportsSubmitted([good[2], good[0]]);
+
+        var partial = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToModerationAsync(new[] { mixed, clean }));
+
+        Assert.Same(mixed, Assert.Single(partial.PoisonItems));
+        // A direct call repeats the handler after the rejection, so verdicts repeat too. A queued batch does not:
+        // see One_rejected_message_leaves_its_batch_for_dead_letter_storage_without_repeating_the_others.
+        Guid[] Answered() => [.. forum.Published<ReportAssessed>().Select(v => v.ReportId).Distinct().Order()];
+        await ForumSystem.EventuallyAsync(() => Task.FromResult(Answered().Length == 3));
+        Assert.Equal(good.Select(r => r.ReportId).Order(), Answered());
+    }
+
+    [Fact]
+    public async Task Overlapping_verdict_batches_count_each_report_once_and_announce_each_threshold_once()
+    {
+        await using var forum = new ForumSystem(true);
+        var authors = await forum.CreateUsersAsync(3);
+        var verdicts = new List<ReportAssessed>();
+        await forum.WithReportsDbAsync(async db =>
+        {
+            foreach (var author in authors)
+                for (var i = 0; i < 12; i++)
+                {
+                    var id = Guid.NewGuid();
+                    db.Reports.Add(new Reports.Core.Report { Id = id, ReporterId = Guid.NewGuid(), ReportedUserId = author,
+                        PostId = Guid.NewGuid(), Reason = "reason", Status = "pending", CreatedAtUtc = DateTime.UtcNow });
+                    verdicts.Add(new(id, author, "valid", "R1", "test", "fake", "1"));
+                }
+            return await db.SaveChangesAsync();
+        });
+
+        // Every verdict arrives in several batches, in a different order each time.
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(seed => Task.Run(async () =>
+        {
+            foreach (var batch in verdicts.OrderBy(v => HashCode.Combine(v.ReportId, seed)).Chunk(7))
+                await forum.DeliverToReportsAsync(batch);
+        })));
+
+        await forum.WaitUntilQuietAsync();
+        foreach (var author in authors)
+            Assert.Equal(12, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
+        Assert.Equal(3, forum.Published<UserReportThresholdReached>().Count());
+        Assert.Equal(3, forum.Published<UserReportThresholdReached>().DistinctBy(t => t.UserId).Count());
     }
 
     [Fact]

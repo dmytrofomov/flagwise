@@ -1,5 +1,6 @@
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
+using Microsoft.EntityFrameworkCore;
 
 namespace Reports.Api;
 
@@ -14,15 +15,20 @@ public class RememberBlockedUser(ReportsDbContext db)
     private static readonly System.Diagnostics.Metrics.Histogram<double> TimeToBlock =
         ForumTelemetry.Meter.CreateHistogram<double>("reports.threshold_to_block", "s");
 
-    public async Task HandleAsync(UserBlocked @event, CancellationToken ct)
+    public Task HandleAsync(UsersBlocked[] messages, CancellationToken ct) =>
+        HandleAsync([.. messages.SelectMany(m => m.Users)], ct);
+
+    public async Task HandleAsync(UserBlocked[] users, CancellationToken ct)
     {
-        var changed = await db.RememberBlockedUserAsync(@event.UserId, ct);
-        if (changed == 1 && TimeToBlock.Enabled)
-        {
-            var counter = await db.ReportedUserCounters.FindAsync([@event.UserId], ct);
-            if (counter?.ThresholdAnnouncedAtUtc is DateTime announced && announced <= @event.BlockedAtUtc)
-                TimeToBlock.Record((@event.BlockedAtUtc - announced).TotalSeconds);
-        }
+        var added = await db.RememberBlockedUsersAsync([.. users.Select(u => u.UserId)], ct);
+        if (added.Count == 0 || !TimeToBlock.Enabled) return;
+
+        var announced = await db.ReportedUserCounters
+            .Where(c => added.Contains(c.UserId) && c.ThresholdAnnouncedAtUtc != null)
+            .ToDictionaryAsync(c => c.UserId, c => c.ThresholdAnnouncedAtUtc!.Value, ct);
+        foreach (var user in users.DistinctBy(u => u.UserId))
+            if (announced.TryGetValue(user.UserId, out var since) && since <= user.BlockedAtUtc)
+                TimeToBlock.Record((user.BlockedAtUtc - since).TotalSeconds);
     }
 }
 

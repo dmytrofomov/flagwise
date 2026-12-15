@@ -56,6 +56,23 @@ public class CoreTests
     }
 
     [Theory]
+    [InlineData(false, " ", true, false, SubmitReportStatus.ReporterUnknown)]
+    [InlineData(true, " ", true, false, SubmitReportStatus.InvalidReason)]
+    [InlineData(true, "spam", true, false, SubmitReportStatus.ReporterBlocked)]
+    [InlineData(true, "spam", false, false, SubmitReportStatus.PostNotFound)]
+    [InlineData(true, "spam", false, true, SubmitReportStatus.Duplicate)]
+    public async Task Submission_rules_keep_their_order(
+        bool known, string reason, bool blocked, bool postExists, SubmitReportStatus expected)
+    {
+        var existing = Guid.NewGuid();
+        var store = new SubmissionStore(postExists ? Guid.NewGuid() : null, known, blocked, existing);
+        var result = await new ReportService(store, true, 10).SubmitAsync(Guid.NewGuid(), Guid.NewGuid(), reason, default);
+        Assert.Equal(expected, result.Status);
+        Assert.Equal(expected == SubmitReportStatus.Duplicate ? existing : null, result.ExistingReportId);
+        Assert.Null(store.Saved);
+    }
+
+    [Theory]
     [InlineData("valid", null)]
     [InlineData("valid", "unknown")]
     [InlineData("rejected", "R1")]
@@ -81,13 +98,13 @@ public class CoreTests
         public Task PublishAsync(Post post, CancellationToken ct) => throw new InvalidOperationException();
     }
 
-    private sealed class SubmissionStore(Guid author) : IReportSubmissionStore
+    private sealed class SubmissionStore(Guid? author, bool known = true, bool blocked = false, Guid? existing = null)
+        : IReportSubmissionStore
     {
         public Report? Saved { get; private set; }
 
-        public Task<bool> IsKnownAsync(Guid reporterId, CancellationToken ct) => Task.FromResult(true);
-        public Task<bool> IsBlockedAsync(Guid reporterId, CancellationToken ct) => Task.FromResult(false);
-        public Task<Guid?> FindAuthorAsync(Guid postId, CancellationToken ct) => Task.FromResult<Guid?>(author);
+        public Task<SubmissionFacts?> LoadFactsAsync(Guid reporterId, Guid postId, CancellationToken ct) =>
+            Task.FromResult<SubmissionFacts?>(known ? new(blocked, author, existing) : null);
 
         public Task<SubmitReportResult> TrySubmitAsync(Report report, CancellationToken ct)
         {

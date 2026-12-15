@@ -16,7 +16,8 @@ services:
       - "5672:5672"
       - "127.0.0.1:15672:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      # A plain TCP check: rabbitmq-diagnostics starts an Erlang VM each time, about one CPU core at this interval.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5672"]
       interval: 5s
       timeout: 5s
       retries: 20

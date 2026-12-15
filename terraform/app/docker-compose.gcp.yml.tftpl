@@ -31,7 +31,7 @@ services:
       accounts-migrate:
         condition: service_completed_successfully
     environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=accounts-ef
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=accounts-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=accounts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: ${broker_host}
@@ -53,7 +53,7 @@ services:
       posts-migrate:
         condition: service_completed_successfully
     environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=posts-ef
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=posts-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=posts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: ${broker_host}
@@ -75,7 +75,7 @@ services:
       reports-migrate:
         condition: service_completed_successfully
     environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=reports-ef
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=reports-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};Maximum Pool Size=10;Application Name=reports-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: ${broker_host}
@@ -99,7 +99,7 @@ services:
       moderation-migrate:
         condition: service_completed_successfully
     environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=50;Application Name=moderation-ef
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=moderation-ef
       ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};Maximum Pool Size=10;Application Name=moderation-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: ${broker_host}

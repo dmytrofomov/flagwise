@@ -35,6 +35,8 @@ internal static class TestPostgres
         {
             Database = new NpgsqlConnectionStringBuilder(direct).Database,
             NoResetOnClose = true,
+            MaxAutoPrepare = 100,
+            AutoPrepareMinUsages = 2,
         };
         return builder.ConnectionString;
     }

@@ -57,13 +57,19 @@ public sealed partial class ModerationDbContext(DbContextOptions<ModerationDbCon
             ON CONFLICT ("PostId") DO NOTHING
             """, ct);
 
-    // Registration and completion acquire this same lock before reading any waiting reports.
-    internal async Task<ModerationPost> LockPostAsync(Guid id, CancellationToken ct)
+    // Registration and completion acquire these same locks before reading any waiting reports. One fixed order
+    // keeps concurrent batches from deadlocking. Posts whose content has not arrived are left out.
+    internal async Task<Dictionary<Guid, ModerationPost>> LockPostsAsync(Guid[] ids, CancellationToken ct)
     {
-        var post = (await Posts.FromSql($"""SELECT * FROM "Posts" WHERE "PostId" = {id} FOR UPDATE""")
-            .ToListAsync(ct)).SingleOrDefault();
-        return post?.Content is null ? throw new ProjectionNotReadyException("moderation.posts") : post;
+        // Named columns: a prepared SELECT * fails once a migration adds a column (ADR 0008).
+        var posts = await Posts.FromSql($"""
+            SELECT "PostId", "AuthorId", "Content" FROM "Posts" WHERE "PostId" = ANY({ids}) ORDER BY "PostId" FOR UPDATE
+            """).AsNoTracking().ToListAsync(ct);
+        return posts.Where(p => p.Content is not null).ToDictionary(p => p.PostId);
     }
+
+    internal async Task<ModerationPost> LockPostAsync(Guid id, CancellationToken ct) =>
+        (await LockPostsAsync([id], ct)).GetValueOrDefault(id) ?? throw new ProjectionNotReadyException("moderation.posts");
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

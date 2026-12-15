@@ -12,4 +12,4 @@
 
 ## Changing the assessor
 
-Compare candidates [offline](../ai-roadmap.md) without emitting `ReportAssessed`. Before using scores, define a policy for thresholds, abstention and review. A review state requires a resolution event and an explicit correction procedure for votes and blocks. Changing models must never silently recount a report.
+Compare candidates [offline](../ai-roadmap.md) without emitting `ReportsAssessed`. Before using scores, define a policy for thresholds, abstention and review. A review state requires a resolution event and an explicit correction procedure for votes and blocks. Changing models must never silently recount a report.

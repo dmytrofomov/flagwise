@@ -26,6 +26,15 @@ All handler failures used to share one policy: retries after 100 ms and 500 ms, 
 - Unknown failures keep the old short schedule. They are usually defects, and waiting would hide them.
 - Exception messages carry identifiers and fixed text only, never post or report text.
 
+### Failures inside a batch
+
+Moderation handles submissions, Reports verdicts, and Accounts threshold requests in batches, one transaction each. One message must not decide the fate of the others:
+
+- **Rejected** messages are left out of the transaction. After it commits, only they go to dead-letter storage (`ApplyItemException.DeadLetterAndAckOthers`).
+- **`ReportsSubmitted`** and **`ReportsAssessed`** carry up to 100 items. If one is rejected, the others in it are applied and the whole message goes to dead-letter storage. Replaying it is safe because registration and verdicts are idempotent.
+- **Projection not ready** reports move to the durable local message `AssessReportLater` in the same transaction. Each then retries alone on the schedule above.
+- **Transient** and **unknown** failures roll back and retry the whole batch. Handlers are idempotent, so repeating it is safe.
+
 ### Why a union
 
 C# 15 unions make the set of kinds closed. A `switch` over `MessageFailure` that misses a kind does not compile under `TreatWarningsAsErrors`. Wolverine still selects rules by exception, so handlers keep throwing exceptions. The union is the one place that turns them into a retry decision.
@@ -45,4 +54,4 @@ A Wolverine saga runs under the same failure rules. A saga handler that fails, o
 - A message can now wait about 45 minutes before it is dead-lettered. Watch inbox age as well as dead letters.
 - If PostgreSQL itself is down, a scheduled retry cannot be stored either. The envelope then stays in the durable inbox for recovery. Rehearse this in a staging recovery drill.
 - Dead letters still need manual replay. Projections other than reports and thresholds still have no automatic repair. Replay tooling and a dead-letter alert are follow-ups.
-- Accounts republishes `UserBlocked` when Reports repeats an unanswered threshold. This repairs a block lost by Reports, and Posts with it. A block lost only by Posts is not repaired, because Reports stops asking once it knows the block; replay the dead letter.
+- Accounts republishes the block when Reports repeats an unanswered threshold. This repairs a block lost by Reports, and Posts with it. A block lost only by Posts is not repaired, because Reports stops asking once it knows the block; replay the dead letter.

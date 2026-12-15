@@ -1,0 +1,55 @@
+# Local stack sized like 10 vCPUs for flood.cs, which needs about 2 more: 2000 reports/s on a 12 vCPU budget.
+# Every container shares the same ten logical CPUs. Run it as its own project, so the normal local stack keeps
+# its data and ports:
+#
+#   docker compose -p flagwise-scale -f docker-compose.yml -f tests/load/scale.yml up -d --build
+#   docker compose -p flagwise-scale -f docker-compose.yml -f tests/load/scale.yml down -v
+#
+# Connections (ADR 0008): PgBouncer 4 databases x 2 processes x 24 = 192, Wolverine 6 replicas x 11 = 66.
+x-cpus: &cpus
+  cpuset: ${CPUS:-0-9}
+
+services:
+  postgres:
+    <<: *cpus
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - max_wal_size=8GB
+      # Reuse WAL files instead of creating them under load: creating one waits for the disk.
+      - -c
+      - min_wal_size=4GB
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+    ports: !reset []
+    shm_size: 1g
+  rabbitmq:
+    <<: *cpus
+    ports: !reset []
+  pgbouncer:
+    <<: *cpus
+    ports: !reset []
+    environment:
+      PGBOUNCER_PROCESSES: "2"
+      PGBOUNCER_POOL_SIZE: "24"
+  accounts:
+    <<: *cpus
+    ports: !override ["127.0.0.1:17110-17119:8080"]
+  posts:
+    <<: *cpus
+    ports: !override ["127.0.0.1:17120-17129:8080"]
+  # Few replicas on purpose: each one collects larger batches, which is what makes a report cheap.
+  reports:
+    <<: *cpus
+    scale: ${REPORTS_REPLICAS:-2}
+    ports: !override ["127.0.0.1:17130-17139:8080"]
+  moderation:
+    <<: *cpus
+    scale: ${MODERATION_REPLICAS:-2}
+    environment:
+      Moderation__Worker__Concurrency: "32"
+    ports: !override ["127.0.0.1:17140-17149:8080"]

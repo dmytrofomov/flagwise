@@ -8,17 +8,18 @@ public static class ForumTopology
         new Dictionary<string, Type[]>
         {
             ["accounts"] = [typeof(UserReportThresholdReached)],
-            ["posts"] = [typeof(UserCreated), typeof(UserBlocked)],
-            ["reports"] = [typeof(UserCreated), typeof(PostCreated), typeof(UserBlocked), typeof(ReportAssessed)],
-            ["moderation"] = [typeof(PostCreated), typeof(ReportSubmitted)],
+            ["posts"] = [typeof(UserCreated), typeof(UserBlocked), typeof(UsersBlocked)],
+            ["reports"] = [typeof(UserCreated), typeof(PostCreated), typeof(UserBlocked), typeof(UsersBlocked), typeof(ReportAssessed),
+                typeof(ReportsAssessed)],
+            ["moderation"] = [typeof(PostCreated), typeof(ReportSubmitted), typeof(ReportsSubmitted)],
         };
 
     public static Type[] PublishedBy(string service) => service switch
     {
-        "accounts" => [typeof(UserCreated), typeof(UserBlocked)],
+        "accounts" => [typeof(UserCreated), typeof(UsersBlocked)],
         "posts" => [typeof(PostCreated)],
-        "reports" => [typeof(ReportSubmitted), typeof(UserReportThresholdReached)],
-        "moderation" => [typeof(ReportAssessed)],
+        "reports" => [typeof(ReportsSubmitted), typeof(ReportSubmitted), typeof(UserReportThresholdReached)],
+        "moderation" => [typeof(ReportsAssessed)],
         _ => throw new ArgumentOutOfRangeException(nameof(service))
     };
 

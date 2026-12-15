@@ -7,8 +7,22 @@ using Wolverine.EntityFrameworkCore;
 using Wolverine.ErrorHandling;
 using Wolverine.Postgresql;
 using Wolverine.RabbitMQ;
+using Wolverine.Transports;
 
 namespace BuildingBlocks.Messaging;
+
+/// <summary><c>Messaging:Batch</c>: a batch closes when it is full or when its first message has waited this long.</summary>
+public sealed class MessageBatchOptions
+{
+    public int Size { get; set; } = 100;
+    public int WaitMilliseconds { get; set; } = 20;
+
+    /// <summary>
+    /// Batches of one message type that one instance runs at the same time. After its commit a batch publishes its
+    /// replies one by one, each waiting for the broker, so most running batches wait and use no CPU or row locks.
+    /// </summary>
+    public int Parallel { get; set; } = 24;
+}
 
 public static class MessagingExtensions
 {
@@ -19,6 +33,9 @@ public static class MessagingExtensions
     /// </summary>
     public static string DurabilityConnection(IConfiguration configuration, string connection) =>
         configuration.GetConnectionString("Durability") is { Length: > 0 } direct ? direct : connection;
+
+    private static IEnumerable<Type> HandledMessages(Type handler) =>
+        handler.GetMethods().Where(m => m.Name == "HandleAsync").Select(m => m.GetParameters()[0].ParameterType);
 
     public static void AddMessaging<TDbContext>(this IServiceCollection services, IConfiguration configuration,
         string connection, string service, params Type[] handlers) where TDbContext : DbContext
@@ -31,6 +48,9 @@ public static class MessagingExtensions
 
         var useRabbitMq = configuration["Messaging:Transport"] != "InMemory";
         var retry = MessageRetryOptions.From(configuration);
+        var batching = configuration.GetSection("Messaging:Batch").Get<MessageBatchOptions>() ?? new();
+        if (batching is not { Size: > 0, WaitMilliseconds: > 0, Parallel: > 0 })
+            throw new InvalidOperationException("Messaging:Batch needs a positive Size, WaitMilliseconds and Parallel.");
         services.AddServiceHealth<TDbContext>(useRabbitMq);
         services.AddDbContext<TDbContext>(options => options.UseNpgsql(connection));
         services.AddWolverine(opts =>
@@ -44,11 +64,39 @@ public static class MessagingExtensions
             opts.UseSystemTextJsonForSerialization(json => json.PropertyNamingPolicy = null);
             opts.Discovery.DisableConventionalDiscovery();
             foreach (var handler in handlers)
+            {
                 opts.Discovery.IncludeType(handler);
+                foreach (var message in HandledMessages(handler))
+                {
+                    if (message.IsArray)
+                    {
+                        // One transaction per batch. The short wait keeps verdicts quick when traffic is low.
+                        var queue = message.GetElementType()!.Name.ToLowerInvariant() + "-batches";
+                        opts.LocalQueue(queue).MaximumParallelMessages(batching.Parallel);
+                        opts.BatchMessagesOf(message.GetElementType()!, batch =>
+                        {
+                            batch.LocalExecutionQueueName = queue;
+                            batch.BatchSize = batching.Size;
+                            batch.TriggerTime = TimeSpan.FromMilliseconds(batching.WaitMilliseconds);
+                        });
+                    }
+                    else if (!ForumTopology.Subscriptions[service].Contains(message))
+                    {
+                        // A service's own follow-up message must survive a restart like any broker message.
+                        opts.PublishMessage(message).ToLocalQueue(message.Name.ToLowerInvariant()).UseDurableInbox();
+                    }
+                }
+            }
 
             // Envelopes written inside EF transactions still go through the EF connection.
             opts.PersistMessagesWithPostgresql(DurabilityConnection(configuration, connection), "wolverine");
             opts.UseEntityFrameworkCoreTransactions();
+
+            // Handled messages are deleted little and often. The default, every minute in batches of 5,000, floods the
+            // write-ahead log under load and stalls every commit for a second or two.
+            opts.Durability.HandledMessageCleanupPollingTime = TimeSpan.FromSeconds(5);
+            opts.Durability.HandledMessageCleanupBatchSize = 1_000;
+
             retry.Apply(opts);
 
             if (!useRabbitMq)
@@ -74,7 +122,11 @@ public static class MessagingExtensions
             // Producer and consumer must declare identical quorum arguments in either startup order.
             static void ConfigureQueue(IRabbitMqQueue queue) => queue.Arguments["x-delivery-limit"] = -1;
 
-            opts.ListenToRabbitQueue(ForumTopology.Queue(service, broker.QueuePrefix), ConfigureQueue).UseDurableInbox();
+            // Wolverine's default prefetch of 20 caps how many messages one inbox insert can store. Its default buffer
+            // of 1,000 is one second of load-test traffic, and a listener that passes it pauses for about 12 seconds.
+            opts.ListenToRabbitQueue(ForumTopology.Queue(service, broker.QueuePrefix), ConfigureQueue)
+                .UseDurableInbox(new BufferingLimits(10_000, 5_000))
+                .PreFetchCount(500);
             foreach (var message in ForumTopology.PublishedBy(service))
             {
                 foreach (var (target, events) in ForumTopology.Subscriptions)

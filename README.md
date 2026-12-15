@@ -28,12 +28,12 @@ sequenceDiagram
     participant P as Posts
     C->>R: POST /reports
     R-->>C: 201 pending
-    R--)M: ReportSubmitted
-    M--)R: ReportAssessed
+    R--)M: ReportsSubmitted
+    M--)R: ReportsAssessed
     alt Fifth distinct valid reporter
         R--)A: UserReportThresholdReached
-        A--)P: UserBlocked
-        A--)R: UserBlocked
+        A--)P: UsersBlocked
+        A--)R: UsersBlocked
     end
 ```
 

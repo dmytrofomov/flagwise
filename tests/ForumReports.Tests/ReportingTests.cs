@@ -84,7 +84,10 @@ public class ReportingTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
-        Assert.Equal(1, (await _forum.GetReportSummaryAsync(author)).DistinctReporters);
+        var summary = await _forum.GetReportSummaryAsync(author);
+        Assert.Equal(1, summary.DistinctReporters);
+        using var body = System.Text.Json.JsonDocument.Parse(await second.Content.ReadAsStringAsync());
+        Assert.Equal(Assert.Single(summary.Reports).Id, body.RootElement.GetProperty("existingReportId").GetGuid());
     }
 
     [Fact]
@@ -118,6 +121,45 @@ public class ReportingTests : IAsyncLifetime
         var summary = await _forum.GetReportSummaryAsync(author);
         Assert.Equal(1, summary.DistinctReporters);
         Assert.Single(summary.Reports);
+    }
+
+    // Concurrent submissions share one transaction. Each request must still get its own answer.
+    [Fact]
+    public async Task Grouped_submissions_are_answered_one_by_one_and_a_refused_one_does_not_fail_the_rest()
+    {
+        var authors = await _forum.CreateUsersAsync(3);
+        var reporters = await _forum.CreateUsersAsync(12);
+        var posts = new List<Guid>();
+        foreach (var author in authors) posts.Add(await _forum.CreatePostAsync(author));
+
+        // PostgreSQL text cannot hold a zero character, so this insert fails for the whole group it lands in.
+        async Task<bool> RefusedAsync()
+        {
+            try { return (int)(await _forum.ReportAsync(authors[0], posts[1], "zero\0character")).StatusCode >= 500; }
+            catch (DbUpdateException) { return true; }
+            catch (Npgsql.PostgresException) { return true; }
+        }
+        var good = reporters.SelectMany(r => posts, (reporter, post) => (reporter, post)).ToArray();
+        var twice = good.Concat(good).Select(g => Task.Run(() => _forum.ReportAsync(g.reporter, g.post))).ToArray();
+        var refused = Enumerable.Range(0, 5).Select(_ => Task.Run(RefusedAsync)).ToArray();
+        var unknown = Task.Run(() => _forum.ReportAsync(reporters[0], Guid.NewGuid()));
+
+        var responses = await Task.WhenAll(twice);
+        Assert.All(await Task.WhenAll(refused), Assert.True);
+        Assert.Equal(HttpStatusCode.NotFound, (await unknown).StatusCode);
+        for (var i = 0; i < good.Length; i++)
+            Assert.Equal([HttpStatusCode.Created, HttpStatusCode.Conflict],
+                new[] { responses[i].StatusCode, responses[i + good.Length].StatusCode }.Order());
+        foreach (var author in authors)
+        {
+            var summary = await _forum.GetReportSummaryAsync(author);
+            Assert.Equal(12, summary.DistinctReporters);
+            Assert.Equal(reporters.Order(), summary.Reports.Select(r => r.ReporterId).Order());
+        }
+        await _forum.WaitUntilQuietAsync();
+        Assert.Equal(36, _forum.Published<ReportSubmitted>().DistinctBy(r => r.ReportId).Count());
+        Assert.Equal(36, _forum.Published<ReportSubmitted>().Count());
+        Assert.Equal(3, _forum.Published<UserReportThresholdReached>().Count());
     }
 
     [Theory]

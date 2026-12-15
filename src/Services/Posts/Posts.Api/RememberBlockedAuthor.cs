@@ -4,8 +4,10 @@ namespace Posts.Api;
 
 public class RememberBlockedAuthor(PostsDbContext db)
 {
-    public Task HandleAsync(UserBlocked @event, CancellationToken ct) =>
-        db.RememberBlockedAuthorAsync(@event.UserId, @event.BlockedAtUtc, ct);
+    public Task HandleAsync(UsersBlocked[] messages, CancellationToken ct) =>
+        db.RememberBlockedAuthorsAsync([.. messages.SelectMany(m => m.Users)], ct);
+
+    public Task HandleAsync(UserBlocked[] users, CancellationToken ct) => db.RememberBlockedAuthorsAsync(users, ct);
 }
 
 public class RememberUser(PostsDbContext db)

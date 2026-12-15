@@ -42,13 +42,32 @@ public class IdempotencyTests
     }
 
     [Fact]
+    public async Task Overlapping_threshold_batches_block_each_user_once_with_one_time()
+    {
+        await using var forum = new ForumSystem();
+        var users = await forum.CreateUsersAsync(20);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(seed => Task.Run(async () =>
+        {
+            foreach (var batch in users.OrderBy(u => HashCode.Combine(u, seed)).Chunk(7))
+                await forum.DeliverToAccountsAsync(batch.Select(u => new UserReportThresholdReached(u, 5)).ToArray());
+        })));
+        await forum.WaitUntilQuietAsync();
+        Assert.Equal(20, forum.Published<UserBlocked>().Distinct().Count());
+        foreach (var user in users) await forum.WaitUntilBlockedEverywhereAsync(user);
+    }
+
+    [Fact]
     public async Task Unknown_threshold_is_a_failure_and_can_be_retried_after_user_creation()
     {
         await using var forum = new ForumSystem();
         var id = Guid.NewGuid();
         var envelope = new UserReportThresholdReached(id, 5);
-        await Assert.ThrowsAsync<BuildingBlocks.Messaging.MessageRejectedException>(() => forum.DeliverAsync(envelope));
-        Assert.Empty(forum.Published<UserBlocked>());
+        var known = await forum.CreateUserAsync();
+        var partial = await Assert.ThrowsAsync<Wolverine.ApplyItemException>(() =>
+            forum.DeliverToAccountsAsync(new[] { envelope, new UserReportThresholdReached(known, 5) }));
+        Assert.Equal(envelope, Assert.Single(partial.PoisonItems));
+        await forum.WaitUntilBlockedEverywhereAsync(known);
+        Assert.Equal(known, Assert.Single(forum.Published<UserBlocked>().Distinct()).UserId);
         await forum.WithAccountsDbAsync(async db =>
         {
             db.Users.Add(new User { Id = id, UserName = "late-user" });

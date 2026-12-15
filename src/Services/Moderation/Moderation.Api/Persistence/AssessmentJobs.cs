@@ -4,32 +4,31 @@ namespace Moderation.Api;
 
 public sealed partial class ModerationDbContext
 {
-    internal Task<int> EnsureJobAsync(Guid postId, string configurationId, CancellationToken ct) =>
+    internal Task<int> EnsureJobsAsync(Guid[] postIds, string configurationId, CancellationToken ct) =>
         Database.ExecuteSqlAsync($"""
             INSERT INTO "Jobs" ("PostId", "ConfigurationId", "AvailableAtUtc", "Attempts")
-            VALUES ({postId}, {configurationId}, now(), 0)
+            SELECT id, {configurationId}, now(), 0 FROM unnest({postIds}) AS id ORDER BY id
             ON CONFLICT ("PostId", "ConfigurationId") DO NOTHING
             """, ct);
 
-    internal async Task<AssessmentJob?> ClaimAsync(string configurationId, TimeSpan lease, CancellationToken ct)
+    internal Task<List<AssessmentJob>> ClaimAsync(string configurationId, TimeSpan lease, int limit, CancellationToken ct)
     {
         var token = Guid.NewGuid();
-        // One statement claims a due row. PostgreSQL releases the lock before the provider call.
-        // The CTE runs once. An IN (... LIMIT 1 SKIP LOCKED) subquery can be rescanned per outer row
-        // under a nested-loop plan and pick several rows when concurrent claimers change the locks.
-        var rows = await Jobs.FromSql($"""
+        // One statement claims due rows. PostgreSQL releases the locks before the provider calls.
+        // The CTE runs once. An IN (... LIMIT n SKIP LOCKED) subquery can be rescanned per outer row
+        // under a nested-loop plan and pick more rows than asked when concurrent claimers change the locks.
+        return Jobs.FromSql($"""
             WITH next AS MATERIALIZED (
                 SELECT "PostId", "ConfigurationId" FROM "Jobs"
                 WHERE "ConfigurationId" = {configurationId} AND "AvailableAtUtc" <= now()
-                ORDER BY "AvailableAtUtc", "PostId" LIMIT 1 FOR UPDATE SKIP LOCKED
+                ORDER BY "AvailableAtUtc", "PostId" LIMIT {limit} FOR UPDATE SKIP LOCKED
             )
             UPDATE "Jobs" AS j SET "LeaseToken" = {token}, "AvailableAtUtc" = now() + {lease},
                                    "Attempts" = j."Attempts" + 1
             FROM next
             WHERE j."PostId" = next."PostId" AND j."ConfigurationId" = next."ConfigurationId"
-            RETURNING j.*
+            RETURNING j."PostId", j."ConfigurationId", j."AvailableAtUtc", j."LeaseToken", j."Attempts"
             """).AsNoTracking().ToListAsync(ct);
-        return rows.SingleOrDefault();
     }
 
     private IQueryable<AssessmentJob> OwnedJob(AssessmentJob job) =>

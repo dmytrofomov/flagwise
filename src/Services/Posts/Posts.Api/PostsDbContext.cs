@@ -1,3 +1,4 @@
+using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -15,11 +16,16 @@ public class PostsDbContext(DbContextOptions<PostsDbContext> options) : DbContex
     public DbSet<KnownUser> KnownUsers => Set<KnownUser>();
     public DbSet<BlockedAuthor> BlockedAuthors => Set<BlockedAuthor>();
 
-    internal Task<int> RememberBlockedAuthorAsync(Guid userId, DateTime blockedAtUtc, CancellationToken ct) =>
-        Database.ExecuteSqlAsync($"""
-            INSERT INTO "BlockedAuthors" ("UserId", "BlockedAtUtc") VALUES ({userId}, {blockedAtUtc})
+    internal Task<int> RememberBlockedAuthorsAsync(UserBlocked[] users, CancellationToken ct)
+    {
+        var ids = users.Select(u => u.UserId).ToArray();
+        var times = users.Select(u => u.BlockedAtUtc).ToArray();
+        return Database.ExecuteSqlAsync($"""
+            INSERT INTO "BlockedAuthors" ("UserId", "BlockedAtUtc")
+            SELECT id, blocked FROM unnest({ids}, {times}) AS u(id, blocked) ORDER BY id
             ON CONFLICT ("UserId") DO NOTHING
             """, ct);
+    }
 
     internal Task<int> RememberUserAsync(Guid userId, CancellationToken ct) =>
         Database.ExecuteSqlAsync($"""

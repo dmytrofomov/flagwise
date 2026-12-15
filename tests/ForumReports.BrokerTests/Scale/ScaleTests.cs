@@ -91,7 +91,7 @@ public class ScaleTests
             await posts.BlockedAuthors.AnyAsync(b => b.UserId == author, ct) &&
             await reports.BlockedUsers.AnyAsync(b => b.UserId == author, ct), ct);
         Assert.Equal(8, cluster.Calls);
-        Assert.Equal(6, await HandledAsync<ReportSubmitted>(moderation, ct));
+        Assert.Equal(6, await HandledAsync<ReportsSubmitted>(moderation, ct));
 
         var rows = await reports.Reports.AsNoTracking().OrderByDescending(r => r.CreatedAtUtc).ToArrayAsync(ct);
         Assert.Equal(reporters.Order(), rows.Select(r => r.ReporterId).Order());
@@ -106,13 +106,15 @@ public class ScaleTests
             r.Id, r.ReporterId, author, r.PostId, r.Reason, true)), ct);
         await ReplayAsync<AccountsDbContext>(cluster, "Accounts", [new UserCreated(author)], ct);
         await UntilAsync("late submissions and identity replay handled", async () =>
-            await HandledAsync<ReportAssessed>(reports, ct) == 12 &&
+            await HandledAsync<ReportSubmitted>(moderation, ct) == 6 &&
+            // One message per assessed post, then at least one for the replayed reports.
+            await HandledAsync<ReportsAssessed>(reports, ct) >= 7 &&
             await HandledAsync<UserCreated>(reports, ct) == 8 &&
             await HandledAsync<UserCreated>(posts, ct) == 8, ct);
 
         Assert.Equal(1, await HandledAsync<UserReportThresholdReached>(accounts, ct));
-        Assert.Equal(1, await HandledAsync<UserBlocked>(posts, ct));
-        Assert.Equal(1, await HandledAsync<UserBlocked>(reports, ct));
+        Assert.Equal(1, await HandledAsync<UsersBlocked>(posts, ct));
+        Assert.Equal(1, await HandledAsync<UsersBlocked>(reports, ct));
         Assert.Equal(blockedAt, (await posts.BlockedAuthors.SingleAsync(ct)).BlockedAtUtc);
         Assert.Equal(author, (await reports.BlockedUsers.SingleAsync(ct)).UserId);
         Assert.Equal(6, (await reports.ReportedUserCounters.SingleAsync(ct)).DistinctReporters);

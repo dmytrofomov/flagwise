@@ -59,13 +59,38 @@ public sealed class ForumSystem : IAsyncDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(service))
     };
 
+    // These arrive in batches; a direct delivery is a batch of one.
+    private static object Batched(object message) => message switch
+    {
+        ReportSubmitted submitted => new[] { submitted },
+        ReportsSubmitted submitted => new[] { submitted },
+        ReportAssessed assessed => new[] { assessed },
+        ReportsAssessed assessed => new[] { assessed },
+        UserReportThresholdReached reached => new[] { reached },
+        UserBlocked blocked => new[] { blocked },
+        UsersBlocked blocked => new[] { blocked },
+        _ => message,
+    };
+
+    public Task DeliverToModerationAsync(object message) => DeliverAsync("moderation", message);
+
+    public Task DeliverToAccountsAsync(object message) => DeliverAsync("accounts", message);
+
+    public Task DeliverToReportsAsync(object message) => DeliverAsync("reports", message);
+
+    private async Task DeliverAsync(string service, object message)
+    {
+        await using var scope = Host(service).CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IMessageBus>().InvokeAsync(message);
+    }
+
     public async Task DeliverAsync(object message)
     {
         foreach (var (service, types) in ForumTopology.Subscriptions)
         {
             if (!types.Contains(message.GetType())) continue;
             await using var scope = Host(service).CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<IMessageBus>().InvokeAsync(message);
+            await scope.ServiceProvider.GetRequiredService<IMessageBus>().InvokeAsync(Batched(message));
         }
     }
 
@@ -78,6 +103,12 @@ public sealed class ForumSystem : IAsyncDisposable
             try
             {
                 forum._published.Enqueue(message);
+                if (message is ReportsSubmitted submitted)
+                    foreach (var report in submitted.Reports) forum._published.Enqueue(report);
+                if (message is UsersBlocked blocked)
+                    foreach (var user in blocked.Users) forum._published.Enqueue(user);
+                if (message is ReportsAssessed assessed)
+                    foreach (var verdict in assessed.Verdicts) forum._published.Enqueue(verdict);
                 await forum.DeliverAsync(message);
             }
             finally
@@ -258,7 +289,7 @@ public sealed class ForumSystem : IAsyncDisposable
                 {
                     opts.AutoBuildMessageStorageOnStartup = JasperFx.AutoCreate.CreateOrUpdate;
                     opts.OnHandlersDiscovered(handlers =>
-                        forum._subscriptions[service] = handlers.MessageTypes.Where(t =>
+                        forum._subscriptions[service] = handlers.MessageTypes.Select(t => t.GetElementType() ?? t).Distinct().Where(t =>
                             t.Assembly == typeof(UserCreated).Assembly && !ForumTopology.PublishedBy(service).Contains(t)).ToArray());
                     foreach (var type in ForumTopology.PublishedBy(service))
                         opts.Discovery.IncludeType(typeof(Forward<>).MakeGenericType(type));

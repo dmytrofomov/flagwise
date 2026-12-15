@@ -91,7 +91,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
     {
         await using var scope = reports.Services.CreateAsyncScope();
         var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ReportsDbContext>>();
-        await outbox.PublishAsync(new UserReportThresholdReached(id, 5));
+        await outbox.PublishAsync(new UserReportThresholdReached(id, 5) { TraceParent = Activity.Current?.Id });
         await outbox.SaveChangesAndFlushMessagesAsync(Ct);
     }
 
@@ -281,6 +281,8 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await db.SaveChangesAsync(Ct);
         using var trace = new Activity("test.threshold").Start();
         await ThresholdAsync(reports, id);
+        // Separate batches: the second request must find the user already blocked.
+        await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled >= 1);
         await ThresholdAsync(reports, id);
         Assert.Equal(trace.TraceId, await received.Task.WaitAsync(Ct));
         await EventuallyAsync(async () => (await Runtime(accounts).Storage.Admin.FetchCountsAsync()).Handled >= 2);
@@ -288,8 +290,33 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await using var reader = reports.Services.CreateAsyncScope();
         var projection = reader.ServiceProvider.GetRequiredService<ReportsDbContext>();
         await EventuallyAsync(() => projection.BlockedUsers.AnyAsync(b => b.UserId == id, Ct));
-        // ADR 0009: a repeated threshold for a blocked user republishes UserBlocked with the original time.
+        // ADR 0009: a repeated threshold for a blocked user republishes the block with the original time.
         Assert.Equal(2u, await _channel.MessageCountAsync(Queue("posts"), Ct));
+    }
+
+    [Fact]
+    public async Task One_rejected_message_leaves_its_batch_for_dead_letter_storage_without_repeating_the_others()
+    {
+        var reports = await ReportsAsync();
+        var known = Guid.NewGuid();
+        var unknown = Guid.NewGuid();
+        // Both wait in the queue before Accounts starts, so they arrive together.
+        await ThresholdAsync(reports, unknown);
+        await ThresholdAsync(reports, known);
+        await EventuallyAsync(async () => await _channel.MessageCountAsync(Queue("accounts"), Ct) == 2);
+        var accounts = BuildHost<AccountsDbContext>("accounts", _accounts, true, typeof(BlockUserOnThresholdReached));
+        await accounts.Services.MigrateAsync<AccountsDbContext>(Ct);
+        await using var scope = accounts.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AccountsDbContext>();
+        db.Users.Add(new() { Id = known, UserName = "author" });
+        await db.SaveChangesAsync(Ct);
+
+        await accounts.StartAsync(Ct);
+
+        var storage = Runtime(accounts).Storage.Admin;
+        await EventuallyAsync(async () => await storage.FetchCountsAsync() is { Handled: 1, DeadLetter: 1, Incoming: 0 });
+        Assert.True(await db.Users.AnyAsync(u => u.Id == known && u.IsBlocked, Ct));
+        Assert.Equal(1u, await _channel.MessageCountAsync(Queue("posts"), Ct));
     }
 
     [Fact]
@@ -305,7 +332,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await using var tx = await db.Database.BeginTransactionAsync(Ct);
         Assert.Equal(1, await db.Users.Where(u => !u.IsBlocked).ExecuteUpdateAsync(
             set => set.SetProperty(u => u.IsBlocked, true), Ct));
-        await outbox.PublishAsync(new UserBlocked(id, DateTime.UtcNow));
+        await outbox.PublishAsync(new UsersBlocked([new(id, DateTime.UtcNow)]));
         await db.SaveChangesAsync(Ct);
         await tx.RollbackAsync(Ct);
         Assert.False(await db.Users.AnyAsync(u => u.IsBlocked, Ct));

@@ -77,9 +77,25 @@ SELECT count(*) AS failed_handlers FROM wolverine.wolverine_dead_letters;
 
 Wolverine retries by [failure kind](decisions/0009-message-failure-policy.md). Transient database faults retry for about 45 minutes, a missing projection record for about 13 minutes, an unclassified failure twice. A rejected message is stored at once. Override the delays with `Messaging__Retry__Transient__0` and similar settings. Restore connectivity or fix the handler before replaying a message. Check the business outcome first. Reports may already have re-announced an unanswered threshold or stale report. Restrict access to stored envelopes because they can contain user text. Avoid copying message bodies into logs or tickets.
 
+## Message batches
+
+Reports, verdicts, threshold requests and blocks are handled in batches. `Messaging:Batch:Size` (default 100) and `:WaitMilliseconds` (20) decide when a batch closes. `:Parallel` (24) is how many run at once per instance. After its commit a batch publishes its replies one by one and waits for the broker each time, so too few parallel batches cap throughput while the CPU stays idle. [Measurements](../tests/load/README.md#local-scale-stack) compare the settings.
+
+Reports also [groups concurrent submissions](../src/Services/Reports/Reports.Api/Features/SubmitReport/ReportSubmissionStore.cs) into one transaction. There is no timer: requests that arrive while a group is being written form the next one.
+
+Three messages carry up to 100 items each:
+
+| Message | Sent by | Must be known first by | If an older instance receives it |
+| --- | --- | --- | --- |
+| `ReportsSubmitted` | Reports | Moderation | Reports stay pending until the [reconciler](../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) asks again |
+| `ReportsAssessed` | Moderation | Reports | The same |
+| `UsersBlocked` | Accounts | Posts and Reports | Reports recovers by repeating the threshold. A block lost only by Posts needs a replay |
+
+New receivers also accept the older single messages. Reports and Moderation each need the other first, so the first rollout of these messages cannot be rolling: stop submissions, let the queues and pending reports drain, replace all services, then resume. Roll back the same way.
+
 ## Inference and recovery
 
-The durable inbox owns broker acknowledgement. Check [assessment jobs](decisions/0002-moderation.md) separately. Each of the two [worker loops](../src/Services/Moderation/Moderation.Api/AssessmentWorker.cs) claims one job at a time. The lease lasts the greater of 60 seconds and the configured model timeout plus 30 seconds.
+The durable inbox owns broker acknowledgement. Check [assessment jobs](decisions/0002-moderation.md) separately. The [worker](../src/Services/Moderation/Moderation.Api/AssessmentWorker.cs) claims as many due jobs as it has free slots; `Moderation:Worker:Concurrency` sets the slots per instance (default 2, at most 64) and so bounds concurrent provider calls. The lease lasts the greater of 60 seconds and the configured model timeout plus 30 seconds.
 
 A provider failure leaves the report pending. Retries wait 2, 4, 8, 16, 32 and then 60 seconds between attempts. Retries continue until success or operator intervention. Repeated calls can incur charges. Stop Moderation if a provider is persistently failing. An interrupted attempt becomes eligible after its lease expires. A late answer from an expired owner cannot replace the winning verdict.
 
@@ -106,7 +122,7 @@ Private staging keeps no backups ([ADR 0010](decisions/0010-staging-data-host.md
 
 Export is disabled by default. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to a trusted OTLP/gRPC collector reachable from the containers and recreate the APIs. Use TLS outside an isolated network. The stack does not provision a collector. Services use the names `flagwise.accounts`, `flagwise.posts`, `flagwise.reports` and `flagwise.moderation`.
 
-Run [the demo](../demo.ps1) and inspect the fifth accepted report. Follow `report.submit`, the Wolverine handler for `ReportSubmitted`, `moderation.reply`, `assessment.apply` and `account.block`. A cache miss adds `moderation.assess` to one participating report trace. Outbox rows and RabbitMQ headers carry W3C `traceparent`. Reconciliation may start a new trace.
+Run [the demo](../demo.ps1) and inspect the fifth accepted report. Follow `report.submit`, the Wolverine handler for `ReportsSubmitted`, `moderation.reply`, `assessment.apply` and `account.block`. A cache miss adds `moderation.assess` to one participating report trace. Outbox rows and RabbitMQ headers carry W3C `traceparent`. Reconciliation may start a new trace.
 
 | Instrument | Interpretation |
 | --- | --- |

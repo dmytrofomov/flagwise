@@ -37,7 +37,7 @@ Schema changes require EF Core migrations and an upgrade test. See `docs/operati
    Throw `ProjectionNotReadyException` when a local copy lacks a record another service will send, and
    `MessageRejectedException` when the message contradicts owned state ([ADR 0009](docs/decisions/0009-message-failure-policy.md)).
 4. Duplicate prevention and the threshold are guaranteed by the database (unique index on
-   `Reports(ReporterId, ReportedUserId)`, atomic counter upsert, `==` threshold), not by checks in C#.
+   `Reports(ReporterId, ReportedUserId)`, atomic counter upsert whose returned total crosses the threshold), not by checks in C#.
    Do not replace them with read-then-write logic. They rely on PostgreSQL row locks under READ COMMITTED:
    a conflicting upsert or conditional update waits for the other transaction, then re-checks.
 5. Any behaviour change needs a test in `tests/ForumReports.Tests` (plus `tests/ForumReports.BrokerTests`

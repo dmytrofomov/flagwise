@@ -2,11 +2,15 @@ namespace Reports.Core;
 
 public interface IReportSubmissionStore
 {
-    Task<bool> IsKnownAsync(Guid reporterId, CancellationToken ct);
-    Task<bool> IsBlockedAsync(Guid reporterId, CancellationToken ct);
-    Task<Guid?> FindAuthorAsync(Guid postId, CancellationToken ct);
+    /// <summary>Everything the rules need, in one read. Null when the reporter is unknown.</summary>
+    Task<SubmissionFacts?> LoadFactsAsync(Guid reporterId, Guid postId, CancellationToken ct);
+
+    /// <summary>Must still reject a concurrent duplicate: the facts can be stale by now.</summary>
     Task<SubmitReportResult> TrySubmitAsync(Report report, CancellationToken ct);
 }
+
+/// <param name="ExistingReportId">This reporter's earlier report against the post's author.</param>
+public sealed record SubmissionFacts(bool ReporterBlocked, Guid? AuthorId, Guid? ExistingReportId);
 
 public enum SubmitReportStatus
 {
@@ -19,13 +23,13 @@ public enum SubmitReportStatus
     ReporterUnknown,
 }
 
-public record SubmitReportResult(SubmitReportStatus Status, Report? Report = null);
+public record SubmitReportResult(SubmitReportStatus Status, Report? Report = null, Guid? ExistingReportId = null);
 
 public sealed class ReportService(IReportSubmissionStore store, bool requireModeration, int maxReasonLength)
 {
     public async Task<SubmitReportResult> SubmitAsync(Guid reporterId, Guid postId, string? reason, CancellationToken ct)
     {
-        if (!await store.IsKnownAsync(reporterId, ct))
+        if (await store.LoadFactsAsync(reporterId, postId, ct) is not { } facts)
             return new(SubmitReportStatus.ReporterUnknown);
 
         reason = reason?.Trim();
@@ -34,12 +38,12 @@ public sealed class ReportService(IReportSubmissionStore store, bool requireMode
             return new(SubmitReportStatus.InvalidReason);
         }
 
-        if (await store.IsBlockedAsync(reporterId, ct))
+        if (facts.ReporterBlocked)
         {
             return new(SubmitReportStatus.ReporterBlocked);
         }
 
-        if (await store.FindAuthorAsync(postId, ct) is not Guid reportedUserId)
+        if (facts.AuthorId is not Guid reportedUserId)
         {
             return new(SubmitReportStatus.PostNotFound);
         }
@@ -47,6 +51,11 @@ public sealed class ReportService(IReportSubmissionStore store, bool requireMode
         if (reportedUserId == reporterId)
         {
             return new(SubmitReportStatus.SelfReport);
+        }
+
+        if (facts.ExistingReportId is Guid existing)
+        {
+            return new(SubmitReportStatus.Duplicate, ExistingReportId: existing);
         }
 
         var report = new Report

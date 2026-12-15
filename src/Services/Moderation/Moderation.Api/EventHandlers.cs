@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
+using Wolverine;
 using Wolverine.EntityFrameworkCore;
 
 namespace Moderation.Api;
@@ -11,55 +13,116 @@ public sealed class RememberPost(ModerationDbContext db)
         db.RememberPostAsync(@event.PostId, @event.AuthorId, @event.Content, ct);
 }
 
-public sealed class AssessReport(IDbContextOutbox<ModerationDbContext> outbox, AssessmentConfiguration configuration)
+/// <summary>A report that reached Moderation before its post. It leaves its batch and retries alone (ADR 0009).</summary>
+public sealed record AssessReportLater(ReportSubmitted Request);
+
+public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, AssessmentConfiguration configuration)
 {
     private readonly ModerationDbContext db = outbox.DbContext;
     private static readonly System.Diagnostics.Metrics.Counter<long> CacheHits =
         ForumTelemetry.Meter.CreateCounter<long>("moderation.cache_hits");
 
-    public async Task HandleAsync(ReportSubmitted request, CancellationToken ct)
+    public async Task HandleAsync(ReportsSubmitted[] messages, CancellationToken ct)
     {
-        if (!request.RequireModeration) return;
+        var (_, rejected) = await RegisterAsync([.. messages.SelectMany(m => m.Reports)], deferEarly: true, ct);
+        var requests = rejected.Select(r => r.Request).ToHashSet();
+        DeadLetter(messages.Where(m => m.Reports.Any(requests.Contains)));
+    }
+
+    public async Task HandleAsync(ReportSubmitted[] requests, CancellationToken ct)
+    {
+        var (_, rejected) = await RegisterAsync(requests, deferEarly: true, ct);
+        DeadLetter(rejected.Select(r => r.Request));
+    }
+
+    // The accepted reports are committed, so only messages with a rejected one leave for dead-letter storage.
+    private static void DeadLetter(IEnumerable<object> messages)
+    {
+        var rejected = messages.ToArray();
+        if (rejected.Length > 0) throw ApplyItemException.DeadLetterAndAckOthers(rejected);
+    }
+
+    public async Task HandleAsync(AssessReportLater request, CancellationToken ct)
+    {
+        var (early, rejected) = await RegisterAsync([request.Request], deferEarly: false, ct);
+        if (early.Count > 0) throw new ProjectionNotReadyException("moderation.posts");
+        if (rejected.Count > 0) throw new MessageRejectedException(rejected[0].Reason);
+    }
+
+    private async Task<(List<ReportSubmitted> Early, List<(ReportSubmitted Request, string Reason)> Rejected)> RegisterAsync(
+        ReportSubmitted[] requests, bool deferEarly, CancellationToken ct)
+    {
+        var early = new List<ReportSubmitted>();
+        var rejected = new List<(ReportSubmitted, string)>();
+        requests = [.. requests.Where(r => r.RequireModeration).DistinctBy(r => r.ReportId)];
+        if (requests.Length == 0) return (early, rejected);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var post = await db.LockPostAsync(request.PostId, ct);
-        if (post.AuthorId != request.ReportedUserId)
-            throw new MessageRejectedException("Post author mismatch");
+        var posts = await db.LockPostsAsync([.. requests.Select(r => r.PostId).Distinct()], ct);
 
-        var report = await db.Reports.FindAsync([request.ReportId], ct);
-        if (report is null)
+        // Read after the post locks: another delivery of the same report has committed by now.
+        var reportIds = requests.Select(r => r.ReportId).ToArray();
+        var reports = await db.Reports.AsNoTracking().Where(r => reportIds.Contains(r.ReportId)).ToDictionaryAsync(r => r.ReportId, ct);
+        var postIds = posts.Keys.ToArray();
+        var verdicts = await db.Assessments.AsNoTracking().Where(a => postIds.Contains(a.PostId))
+            .ToDictionaryAsync(a => (a.PostId, a.ConfigurationId), ct);
+
+        var jobs = new HashSet<Guid>();
+        var replies = new List<ReportAssessed>();
+        foreach (var request in requests)
         {
-            report = new AssessedReport
+            if (!posts.TryGetValue(request.PostId, out var post))
+            {
+                early.Add(request);
+                continue;
+            }
+            if (post.AuthorId != request.ReportedUserId)
+            {
+                rejected.Add((request, "Post author mismatch"));
+                continue;
+            }
+
+            var known = reports.TryGetValue(request.ReportId, out var report);
+            report ??= new AssessedReport
             {
                 ReportId = request.ReportId,
                 PostId = request.PostId,
                 ConfigurationId = configuration.Id,
-                TraceParent = System.Diagnostics.Activity.Current?.Id,
+                TraceParent = request.TraceParent ?? Activity.Current?.Id,
             };
-            db.Reports.Add(report);
-        }
-        else if (report.PostId != request.PostId)
-        {
-            throw new MessageRejectedException("Report already bound to another post");
+            if (report.PostId != request.PostId)
+            {
+                rejected.Add((request, "Report already bound to another post"));
+                continue;
+            }
+
+            if (verdicts.TryGetValue((request.PostId, report.ConfigurationId), out var verdict))
+            {
+                CacheHits.Add(1);
+                replies.Add(verdict.ForReport(report.ReportId, post.AuthorId));
+            }
+            else if (report.ConfigurationId == configuration.Id)
+            {
+                jobs.Add(post.PostId);
+            }
+            else
+            {
+                rejected.Add((request, "Pending report requires its original assessment configuration"));
+                continue;
+            }
+            if (!known) db.Reports.Add(report);
         }
 
-        var verdict = await db.Assessments.SingleOrDefaultAsync(a => a.PostId == request.PostId
-            && a.ConfigurationId == report.ConfigurationId, ct);
-        if (verdict is not null)
-        {
-            CacheHits.Add(1);
-            await outbox.PublishAsync(verdict.ForReport(report.ReportId, post.AuthorId));
-        }
-        else if (report.ConfigurationId == configuration.Id)
-        {
-            // A retry must not reset a lease or bypass backoff.
-            await db.EnsureJobAsync(post.PostId, configuration.Id, ct);
-        }
-        else
-        {
-            throw new MessageRejectedException("Pending report requires its original assessment configuration");
-        }
+        foreach (var reply in ReportsAssessed.From(replies))
+            await outbox.PublishAsync(reply);
+
+        // A retry must not reset a lease or bypass backoff.
+        if (jobs.Count > 0) await db.EnsureJobsAsync([.. jobs], configuration.Id, ct);
+        if (deferEarly)
+            foreach (var request in early)
+                await outbox.PublishAsync(new AssessReportLater(request));
 
         await outbox.SaveChangesAndFlushMessagesAsync(ct);
+        return (early, rejected);
     }
 }

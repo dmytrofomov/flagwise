@@ -41,6 +41,42 @@ One run per row with API code from `e7c94c5`, Python 3.14.3 and Docker Desktop (
 
 All runs met the latency gates at 5 reports/s. They do not establish peak throughput or a scaling advantage. Repeat at increasing rates on staging to identify the first saturated resource.
 
+## Local scale stack
+
+Uncommitted code on top of `7585f42`, i7-14650HX, Docker Desktop. [scale.yml](scale.yml) confines every container to logical CPUs 0-9 and [flood.cs](flood.cs) ran on two others. Two Reports, two Moderation, one Accounts and one Posts instance. Moderation used the offline rules, with five reports per author and post. The gates are the ones above. The driver checks the verdict and block latency of a sample, then every author's counter and block.
+
+| Reports/s | Duration | HTTP p95 / p99 | Verdict p99 | Block p99 | Cores | Result |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2000 | 10 min | 87 / 233 | 696 | 1,274 | 5.7 | pass |
+| 2500 | 60 s | 67 / 83 | 456 | 925 | 7.0 | pass |
+| 3000 | 60 s | 70 / 86 | 438 | 991 | 7.2 | pass |
+| 3500 | 60 s | 77 / 96 | 500 | 1,053 | 7.7 | pass |
+
+Latencies are in milliseconds. There were no errors and every counter and block was exact. The ceiling was not reached. Only 2000 reports/s is confirmed beyond one minute. In that run 5 of 60 ten-second windows had an HTTP p95 above 250 ms, at worst 479 ms. The cause of these pauses is not known.
+
+**What made the difference.** Thirty-second overloads at 1600 reports/s, before messages carried more than one item:
+
+| RabbitMQ prefetch | Parallel batches | Reports/s completed | Verdict p99 |
+| ---: | ---: | ---: | ---: |
+| 20 | 8 | 780 | 31.4 s |
+| 500 | 8 | 821 | not recorded |
+| 500 | 24 | 1,436 | 3.0 s |
+| 500 | 64 | 1,438 | not recorded |
+
+Shared verdict messages, grouped submissions and batched blocking then cut CPU per report from about 6.3 ms to 2.9 ms. Before blocking was batched, a ten-minute run at 2000 reports/s met the HTTP and verdict gates but left about 87,000 authors waiting to be blocked. The driver did not check blocks at that time.
+
+**Killed instances.** Each was killed for ten seconds during one minute at 2000 reports/s. Afterwards Reports and Moderation held the same reports, all queues were empty and no counter was wrong.
+
+| Killed | HTTP errors | HTTP p99 | Verdict p99 | Block p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Moderation, one of two | 0 | 83 | 1,769 | 2,933 |
+| Reports, one of two | 12,393 of 120,000 | 7,216 | 60,059 | 60,059 |
+| Accounts, the only one | 0 | 85 | 415 | 15,608 |
+
+The driver has no health checks and kept sending half of its requests to the killed Reports instance. Its late verdicts include authors whose reports were never accepted. A killed Moderation instance delays its leased jobs until the lease expires, up to 60 seconds. Run two Accounts instances if blocks must not wait for a restart.
+
+These are local cores without a load balancer or a real model. They do not establish GCP capacity.
+
 ## Step-up capacity
 
 [`stepup.py`](stepup.py) raises the rate in 30-second steps until a gate fails: achieved rate below 95%, any HTTP error, p95 above 250 ms, verdict p99 above 2 s, more than 1% of verdicts later than 30 s, or reports still pending after the drain. The last passing step is the capacity. Names are unique per run, so it can repeat on a populated database. Run it on the host that serves the APIs, or through tunnels on ports 5101–5104. On staging, run it on the load driver VM with `HOST=10.10.0.20`, the load balancer. Use `DURATION=600` or longer to see the autoscaler act.
