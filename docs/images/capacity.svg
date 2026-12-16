@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 404" width="760" height="404" role="img" aria-labelledby="t d" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<title id="t">Highest rate that met every target in a short run, by step</title>
+<desc id="d">One VM runs everything: 30 reports per second; Separate data VM: 60 reports per second; RabbitMQ on its own VM: 100 reports per second; One to three service VMs: 100 reports per second; Messages carry up to 100 items: 200 reports per second; Four-core data VM: 500 reports per second; Batches wait 150 ms: 1200 reports per second; Service VMs with whole cores: 2100 reports per second.</desc>
+<style>.bg{fill:#fff}.p{fill:#191919}.s{fill:#666}.b{fill:#257de0}.a{stroke:#c9c9c9}@media (prefers-color-scheme:dark){.bg{fill:#191919}.p{fill:#efefef}.s{fill:#9c9c9c}.b{fill:#338ced}.a{stroke:#4a4a4a}}</style>
+<rect class="bg" width="760" height="404" rx="8"/>
+<text class="p" x="24" y="36" font-size="17" font-weight="600">From 30 to 2100 reports per second, step by step</text>
+<text class="s" x="24" y="58" font-size="13">Highest rate that met the targets in a 30 or 60 second run on Google Cloud. Each step keeps the previous ones.</text>
+<text class="p" x="224" y="99.5" font-size="13" text-anchor="end">One VM runs everything</text>
+<path class="b" d="M236 86h3.3a3.3142857142857145 3.3142857142857145 0 0 1 3.3142857142857145 3.3142857142857145v11.37142857142857a3.3142857142857145 3.3142857142857145 0 0 1 -3.3142857142857145 3.3142857142857145h-3.3z"/>
+<text class="p" x="250.6" y="99.5" font-size="13" font-weight="600">30</text>
+<text class="p" x="224" y="133.5" font-size="13" text-anchor="end">Separate data VM</text>
+<path class="b" d="M236 120h9.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-9.3z"/>
+<text class="p" x="257.3" y="133.5" font-size="13" font-weight="600">60</text>
+<text class="p" x="224" y="167.5" font-size="13" text-anchor="end">RabbitMQ on its own VM</text>
+<path class="b" d="M236 154h18.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-18.1z"/>
+<text class="p" x="266.1" y="167.5" font-size="13" font-weight="600">100</text>
+<text class="p" x="224" y="201.5" font-size="13" text-anchor="end">One to three service VMs</text>
+<path class="b" d="M236 188h18.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-18.1z"/>
+<text class="p" x="266.1" y="201.5" font-size="13" font-weight="600">100</text>
+<text class="p" x="224" y="235.5" font-size="13" text-anchor="end">Messages carry up to 100 items</text>
+<path class="b" d="M236 222h40.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-40.2z"/>
+<text class="p" x="288.2" y="235.5" font-size="13" font-weight="600">200</text>
+<text class="p" x="224" y="269.5" font-size="13" text-anchor="end">Four-core data VM</text>
+<path class="b" d="M236 256h106.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-106.5z"/>
+<text class="p" x="354.5" y="269.5" font-size="13" font-weight="600">500</text>
+<text class="p" x="224" y="303.5" font-size="13" text-anchor="end">Batches wait 150 ms</text>
+<path class="b" d="M236 290h261.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-261.1z"/>
+<text class="p" x="509.1" y="303.5" font-size="13" font-weight="600">1200</text>
+<text class="p" x="224" y="337.5" font-size="13" text-anchor="end">Service VMs with whole cores</text>
+<path class="b" d="M236 324h460.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-460.0z"/>
+<text class="p" x="708.0" y="337.5" font-size="13" font-weight="600">2100</text>
+<line class="a" x1="236" x2="236" y1="78" y2="350"/>
+<text class="s" x="24" y="386" font-size="12">After two further changes, 2300 reports per second held for ten minutes.</text></svg>
