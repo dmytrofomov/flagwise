@@ -51,8 +51,10 @@ Uncommitted code on top of `7585f42`, i7-14650HX, Docker Desktop. [scale.yml](sc
 | 2500 | 60 s | 67 / 83 | 456 | 925 | 7.0 | pass |
 | 3000 | 60 s | 70 / 86 | 438 | 991 | 7.2 | pass |
 | 3500 | 60 s | 77 / 96 | 500 | 1,053 | 7.7 | pass |
+| 4000 | 60 s | | | | | passed once, failed on a fresh stack |
+| 4500 | 60 s | | | | | fail, twice |
 
-Latencies are in milliseconds. There were no errors and every counter and block was exact. The ceiling was not reached. Only 2000 reports/s is confirmed beyond one minute. In that run 5 of 60 ten-second windows had an HTTP p95 above 250 ms, at worst 479 ms. The cause of these pauses is not known.
+Latencies are in milliseconds. There were no errors and every counter and block was exact. The one-minute ceiling is between 3500 and 4000 reports/s. Only 2000 reports/s is confirmed beyond one minute. In that run 5 of 60 ten-second windows had an HTTP p95 above 250 ms, at worst 479 ms. The cause of these pauses is not known.
 
 **What made the difference.** Thirty-second overloads at 1600 reports/s, before messages carried more than one item:
 
@@ -75,7 +77,7 @@ Shared verdict messages, grouped submissions and batched blocking then cut CPU p
 
 The driver has no health checks and kept sending half of its requests to the killed Reports instance. Its late verdicts include authors whose reports were never accepted. A killed Moderation instance delays its leased jobs until the lease expires, up to 60 seconds. Run two Accounts instances if blocks must not wait for a restart.
 
-These are local cores without a load balancer or a real model. They do not establish GCP capacity.
+These are local cores without a load balancer or a real model. [Staging results](#private-staging-batching-and-a-larger-data-vm) are below.
 
 ## Step-up capacity
 
@@ -189,3 +191,50 @@ Without the warm-up, every size failed its first step at 60 reports/s with low C
 **Sustained load.** 100 reports/s for 15 minutes with the autoscaler at one to three VMs: no errors, HTTP p95 78 ms, verdict p50 184 ms, but verdict p99 25 s, which fails the gate. The 30-second steps therefore overstate sustained capacity. The data VM stayed at 82–95% CPU from the third minute, the broker at about 43% and the driver at 11–16%. When the late verdicts occurred was not recorded.
 
 **Scaling.** The group went from one VM to two while the driver was still creating users and posts, and to three five minutes later. A new VM was healthy two to three minutes after it was added. With three VMs, their average CPU settled at 46%. After the load ended the group dropped to two VMs after 10 minutes and to one after 20.
+
+### Private staging, batching and a larger data VM
+
+Images from `ef905bb`, offline assessor, requests through the load balancer from [flood.cs](flood.cs) on the driver VM. Each row adds one change to the one above and lists one-minute runs. The group size was fixed, and a discarded warm-up at 30, 60 and 100 reports/s came first. All VMs together use 12 vCPUs in every row.
+
+| Configuration | Highest pass | First fail | Busiest VMs at the fail |
+| --- | ---: | ---: | --- |
+| Three service VMs and the data VM, all `e2-standard-2` | 200 | 250 | data 100% |
+| Data VM `t2d-standard-4`, 4 GB `shared_buffers`, 4 GB `max_wal_size`, two PgBouncer processes; two service VMs | 500 | 700 | service 100% |
+| Message batches wait 150 ms instead of 20, eight assessment loops instead of two | 1200 | 1500 | service 100% |
+| Service VMs `t2d-standard-2` | 2100 | 2500 | service 92%, data 89% |
+
+The last row also samples every 50th author instead of every 20th, as the local runs do, which removes some polling load. Its share of the gain was not measured.
+
+Runs with the last configuration. Latencies are in milliseconds.
+
+| Reports/s | Duration | HTTP p95 / p99 | Verdict p99 | Block p99 | Data / service CPU | Result |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1200 | 60 s | 29 / 92 | 643 | 965 | 66 / 73% | pass |
+| 1500 | 60 s | 33 / 108 | 600 | 1,015 | 72 / 77% | pass |
+| 1800 | 60 s | 35 / 95 | 786 | 1,153 | 79 / 83% | pass |
+| 2100 | 60 s | 43 / 306 | 1,251 | 1,678 | 84 / 86% | pass |
+| 2500 | 60 s | 45 / 69 | 2,864 | 3,276 | 89 / 91% | fail: verdict, block |
+| 3000 | 60 s | 114 / 291 | 17,511 | 18,579 | 90 / 95% | fail: verdict, block |
+| **2000** | **10 min** | **37 / 51** | **715** | **1,114** | **82 / 84%** | **pass** |
+
+There were no errors, and every counter and block was exact, including in the failed runs. The ten-minute run started on empty databases and accepted 1,200,000 reports. Afterwards Reports and Moderation held the same number of reports, Accounts and Posts the same number of blocked authors, and no inbox, outbox or dead-letter table held unfinished messages.
+
+**Why the first configuration was slow.** At 250 reports/s PostgreSQL committed about 3,350 transactions per second, 13 per report, against 110 per second when idle. The load was spread over three VMs and batches closed after 20 ms, so most held one or two messages. A ten-minute run at 200 reports/s failed there with verdict p99 13.5 s, although one minute had passed. With the last configuration 2000 reports/s needs about 3.5 commits per report.
+
+**What limits it now.** Service and data VMs run out of CPU at nearly the same rate, so moving vCPUs between them will not help. More capacity needs a larger quota or less work per report. Longer batches add latency at low rates: the median verdict at 30-100 reports/s takes about 0.3-0.4 s instead of 0.1-0.2 s.
+
+These runs used two fixed service VMs. Autoscaling from one to two VMs under this load was not tested.
+
+**Fewer statements.** Two later changes on uncommitted code on top of `ef905bb`: Wolverine's storage connections no longer run `DISCARD ALL` each time they return to the pool ([ADR 0008](../../docs/decisions/0008-connection-pooling.md#why-the-durability-connection-skips-the-reset)), and Moderation stores the reports of a batch with one statement. Same VMs and settings.
+
+| Reports/s | Duration | HTTP p95 / p99 | Verdict p99 | Block p99 | Data / service CPU | Result |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2100 | 60 s | 44 / 178 | 797 | 1,280 | 79 / 86% | pass |
+| 2500 | 60 s | 134 / 1,243 | 4,681 | 5,128 | 87 / 90% | fail: HTTP p99, verdict, block |
+| 2900 | 60 s | 94 / 220 | 14,300 | 14,956 | 88 / 94% | fail: verdict, block |
+| **2300** | **10 min** | **39 / 55** | **842** | **1,204** | **85 / 88%** | **pass** |
+| 2400 | 10 min | 41 / 98 | 1,460 | 1,871 | 86 / 90% | pass, at the edge |
+
+At 2100 reports/s PostgreSQL committed about 5,400 transactions per second instead of 7,200, but service CPU did not change, so the one-minute limit stayed between 2100 and 2500. Each ten-minute run started on empty databases, had no errors and ended with matching counts in every service and no unfinished messages.
+
+Plan on 2300 reports/s. Two of its 60 ten-second windows had an HTTP p95 above 250 ms, at worst 292 ms. At 2400 the last window reached 916 ms and the slowest sampled verdict took 3.5 s. The earlier code was not tested for ten minutes above 2000 reports/s, so these runs do not show how much the two changes added.

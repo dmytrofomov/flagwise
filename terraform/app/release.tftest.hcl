@@ -79,10 +79,10 @@ run "service_group" {
   command = plan
 
   # Direct connections per VM: four durability pools of 10 and four advisory locks. PgBouncer adds
-  # 4 x 10, and 30 stay free for migrations and administration (ADR 0008).
+  # 4 x 12 in each of two processes, and 30 stay free for migrations and administration (ADR 0008).
   assert {
     condition = (
-      (var.max_replicas + google_compute_instance_group_manager.service.update_policy[0].max_surge_fixed) * 44 + 40 + 30
+      (var.max_replicas + google_compute_instance_group_manager.service.update_policy[0].max_surge_fixed) * 44 + 96 + 30
       <= tonumber(trimprefix(yamldecode(local.data_compose).services.postgres.command[2], "max_connections="))
     )
     error_message = "The largest group plus its rollout surge must fit PostgreSQL's connection budget."
@@ -100,9 +100,9 @@ run "service_group" {
     condition = (
       google_compute_instance_group_manager.service.update_policy[0].max_unavailable_fixed == 0 &&
       google_compute_autoscaler.service.autoscaling_policy[0].min_replicas == 1 &&
-      google_compute_autoscaler.service.autoscaling_policy[0].max_replicas == 3
+      google_compute_autoscaler.service.autoscaling_policy[0].max_replicas == 2
     )
-    error_message = "A rollout keeps capacity, and the group scales from one to three VMs."
+    error_message = "A rollout keeps capacity, and the group scales from one to two VMs."
   }
 
   assert {

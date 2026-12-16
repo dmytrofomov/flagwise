@@ -51,7 +51,7 @@ variable "pgbouncer_digest" {
 variable "machine_type" {
   description = "Machine type for each service VM, which runs the four APIs. Shared-core types throttle below full CPU, which hides load from the autoscaler."
   type        = string
-  default     = "e2-standard-2"
+  default     = "t2d-standard-2"
 }
 
 variable "min_replicas" {
@@ -66,9 +66,9 @@ variable "min_replicas" {
 }
 
 variable "max_replicas" {
-  description = "Most service VMs. PostgreSQL's connection budget allows three plus one during a rollout (ADR 0008)."
+  description = "Most service VMs. Two fit the project's 12 vCPU quota; PostgreSQL's connection budget allows three plus one during a rollout (ADR 0008)."
   type        = number
-  default     = 3
+  default     = 2
 
   validation {
     condition     = var.max_replicas >= 1 && var.max_replicas <= 3 && floor(var.max_replicas) == var.max_replicas
@@ -107,7 +107,7 @@ variable "driver_machine_type" {
 variable "data_machine_type" {
   description = "Machine type for the data VM: PostgreSQL and PgBouncer (ADR 0010). Shared-core types throttle under sustained load."
   type        = string
-  default     = "e2-standard-2"
+  default     = "t2d-standard-4"
 }
 
 variable "data_boot_disk_gb" {

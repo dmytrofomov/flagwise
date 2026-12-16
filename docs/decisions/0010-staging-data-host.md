@@ -12,7 +12,7 @@ Until December 2026 one `e2-medium` VM ran all seven containers with a persisten
 
 | Concern | Decision |
 | --- | --- |
-| Data host | VM `<prefix>-db`, default `e2-standard-2`, 20 GB boot disk, static internal address `10.10.0.10`. PostgreSQL and PgBouncer, the same images and settings as before |
+| Data host | VM `<prefix>-db`, default `t2d-standard-4`, 20 GB boot disk, static internal address `10.10.0.10`. PostgreSQL with 4 GB `shared_buffers` and 4 GB `max_wal_size`, and two PgBouncer processes |
 | Broker host | VM `<prefix>-mq`, default `e2-standard-2`, 20 GB boot disk, static internal address `10.10.0.11`. RabbitMQ, the same image and settings as before |
 | Reachability | PostgreSQL `5432` and PgBouncer `6432` on the data VM, RabbitMQ `5672` on the broker VM, from the service VM's network tag only. SSH through IAP. No other ingress |
 | Service VM | The four APIs and their migration jobs. Connection strings name the data and broker hosts' internal addresses. The [ADR 0008](0008-connection-pooling.md) split is unchanged: EF through PgBouncer, Wolverine storage and migrations direct |
@@ -30,9 +30,13 @@ Records refer to each other across services. A user created three days ago can h
 
 With all three on one `e2-standard-2`, staging passed 60 reports per second and missed only the verdict gate at 80. A trace at 80 showed the data VM with no idle CPU and a load average near 10, a third of it kernel time. Every query slowed from about 1 ms to 5 ms, the moderation job queue grew to more than 100 ready jobs, and verdict p99 rose to 20 seconds. PgBouncer was not the limit: the average wait for a server connection was 1.4 ms. Broker queues did not grow. PostgreSQL and RabbitMQ shared the CPU roughly equally at 60 reports per second, so a separate broker host gives PostgreSQL the whole data VM.
 
+### Why the data VM is larger than the others
+
+After submissions, verdicts and blocks were batched, an `e2-standard-2` data VM still reached 100% CPU during ten minutes at 200 reports per second while the three service VMs stayed below 65%. A `t2d-standard-4`, whose vCPUs are whole physical cores, raised the one-minute capacity from 200 to 500 reports per second and moved the limit to the service VMs. The memory settings changed in the same step, so their share is unknown ([results](../../tests/load/README.md#private-staging-batching-and-a-larger-data-vm)).
+
 ## Consequences
 
 - The data and broker VMs are each a single point of failure for staging. Production needs managed or replicated storage and a clustered broker.
 - `max_connections` on the data VM still bounds the number of API replicas ([budget](0008-connection-pooling.md#rules)).
 - Recovery drills that relied on the persistent disk and snapshots no longer apply to staging. [Restore drills](../operations.md) run against local Compose.
-- Cost: each `e2-standard-2` costs about USD 50 a month in `europe-central2`. The first deployment used a shared-core `e2-small` for all three containers (about USD 13). It passed 30 reports per second but its load average reached 16 at 40, with RabbitMQ the largest consumer, while the service VM stayed below 1.3. Shared-core machines throttle under sustained load, so both defaults are a standard type.
+- Cost: each `e2-standard-2` costs about USD 50 a month in `europe-central2`. The first deployment used a shared-core `e2-small` for all three containers (about USD 13). It passed 30 reports per second but its load average reached 16 at 40, with RabbitMQ the largest consumer, while the service VM stayed below 1.3. Shared-core machines throttle under sustained load, so no default uses a shared-core type. The `t2d` machines cost more than `e2` ones of the same size; their price was not recorded.

@@ -68,6 +68,20 @@ public sealed partial class ModerationDbContext(DbContextOptions<ModerationDbCon
         return posts.Where(p => p.Content is not null).ToDictionary(p => p.PostId);
     }
 
+    // One statement per batch instead of one per report. A report bound to two posts at once must fail and retry,
+    // so a duplicate key is an error here, not a row to skip.
+    internal Task<int> AddReportsAsync(IReadOnlyCollection<AssessedReport> reports, CancellationToken ct)
+    {
+        Guid[] ids = [.. reports.Select(r => r.ReportId)], posts = [.. reports.Select(r => r.PostId)];
+        string[] configurations = [.. reports.Select(r => r.ConfigurationId)];
+        string?[] traces = [.. reports.Select(r => r.TraceParent)];
+        return Database.ExecuteSqlAsync($"""
+            INSERT INTO "Reports" ("ReportId", "ConfigurationId", "PostId", "TraceParent")
+            SELECT id, configuration, post, trace
+            FROM unnest({ids}, {configurations}, {posts}, {traces}) AS r(id, configuration, post, trace) ORDER BY id
+            """, ct);
+    }
+
     internal async Task<ModerationPost> LockPostAsync(Guid id, CancellationToken ct) =>
         (await LockPostsAsync([id], ct)).GetValueOrDefault(id) ?? throw new ProjectionNotReadyException("moderation.posts");
 

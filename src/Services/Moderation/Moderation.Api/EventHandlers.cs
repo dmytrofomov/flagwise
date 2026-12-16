@@ -67,6 +67,7 @@ public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, 
         var verdicts = await db.Assessments.AsNoTracking().Where(a => postIds.Contains(a.PostId))
             .ToDictionaryAsync(a => (a.PostId, a.ConfigurationId), ct);
 
+        var added = new List<AssessedReport>();
         var jobs = new HashSet<Guid>();
         var replies = new List<ReportAssessed>();
         foreach (var request in requests)
@@ -110,8 +111,10 @@ public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, 
                 rejected.Add((request, "Pending report requires its original assessment configuration"));
                 continue;
             }
-            if (!known) db.Reports.Add(report);
+            if (!known) added.Add(report);
         }
+
+        if (added.Count > 0) await db.AddReportsAsync(added, ct);
 
         foreach (var reply in ReportsAssessed.From(replies))
             await outbox.PublishAsync(reply);

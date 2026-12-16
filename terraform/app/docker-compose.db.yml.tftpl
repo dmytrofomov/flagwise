@@ -6,7 +6,9 @@ services:
   postgres:
     image: postgres:18
     # Connection budget (ADR 0008): PgBouncer pools plus direct Wolverine pools for every replica.
-    command: ["postgres", "-c", "max_connections=250"]
+    # Memory settings suit the 16 GB of a t2d-standard-4. WAL is recycled instead of created under load.
+    command: ["postgres", "-c", "max_connections=320", "-c", "shared_buffers=4GB", "-c", "max_wal_size=4GB", "-c", "min_wal_size=2GB"]
+    shm_size: 1g
     stop_grace_period: 60s
     restart: unless-stopped
     environment:
@@ -38,6 +40,8 @@ services:
         condition: service_healthy
     environment:
       PGBOUNCER_USERS: accounts posts reports moderation
+      PGBOUNCER_PROCESSES: "2"
+      PGBOUNCER_POOL_SIZE: "12"
       ACCOUNTS_DB_PASSWORD: $${ACCOUNTS_DB_PASSWORD}
       POSTS_DB_PASSWORD: $${POSTS_DB_PASSWORD}
       REPORTS_DB_PASSWORD: $${REPORTS_DB_PASSWORD}

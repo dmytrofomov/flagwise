@@ -29,7 +29,7 @@ internal sealed class ApiProcess : IAsyncDisposable
         // one is configured, and keep Wolverine storage on the direct connection (ADR 0008).
         var pooled = migrate ? null : TestPostgres.Pooled(connection);
         env["ConnectionStrings__Db"] = pooled ?? connection;
-        env["ConnectionStrings__Durability"] = connection;
+        env["ConnectionStrings__Durability"] = connection + ";No Reset On Close=true";
         env["RabbitMq__Host"] = broker.Host;
         env["RabbitMq__Port"] = broker.Port.ToString();
         env["RabbitMq__User"] = broker.User;

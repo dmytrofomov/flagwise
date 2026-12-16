@@ -17,14 +17,14 @@ With connections bounded, the same VM sustained about 30 reports per second in t
 | Connection | Setting | Target | Pool |
 | --- | --- | --- | --- |
 | EF Core, including outbox envelopes written in EF transactions | `ConnectionStrings:Db` | PgBouncer, `pool_mode = transaction` | Npgsql `Maximum Pool Size=50`, `No Reset On Close=true`, `Max Auto Prepare=100`, `Auto Prepare Min Usages=2` |
-| Wolverine's own storage access: node agents, leadership, envelope recovery | `ConnectionStrings:Durability` | PostgreSQL directly | Npgsql `Maximum Pool Size=10` |
+| Wolverine's own storage access: node agents, leadership, envelope recovery | `ConnectionStrings:Durability` | PostgreSQL directly | Npgsql `Maximum Pool Size=10`, `No Reset On Close=true` |
 | `migrate` jobs | `ConnectionStrings:Db` of the job | PostgreSQL directly | default |
 
 [`MessagingExtensions.DurabilityConnection`](../../src/BuildingBlocks/Messaging/MessagingExtensions.cs) falls back to `Db` when `Durability` is absent, so tests and single-connection hosts keep working. Each connection string sets `Application Name` to `<service>-ef` or `<service>-durability` for `pg_stat_activity`.
 
-[PgBouncer](../../docker/pgbouncer) is built from Debian's package on the official `debian:trixie-slim` image and runs as a non-root user. It generates its configuration at start-up, authenticates with SCRAM from a user list built from the existing `<ROLE>_DB_PASSWORD` variables, keeps `default_pool_size = 10` per database and role, and supports protocol-level prepared statements. PostgreSQL allows 200 connections locally and 250 on staging.
+[PgBouncer](../../docker/pgbouncer) is built from Debian's package on the official `debian:trixie-slim` image and runs as a non-root user. It generates its configuration at start-up, authenticates with SCRAM from a user list built from the existing `<ROLE>_DB_PASSWORD` variables, keeps `default_pool_size = 10` per database and role, and supports protocol-level prepared statements. PostgreSQL allows 200 connections locally and 320 on staging.
 
-One PgBouncer process uses at most one CPU core. `PGBOUNCER_PROCESSES` (default 1) starts several on the same port. Pool size and client limits apply to each process, so multiply the pools in the budget below. Only the [local scale stack](../../tests/load/scale.yml) uses it so far.
+One PgBouncer process uses at most one CPU core. `PGBOUNCER_PROCESSES` (default 1) starts several on the same port. Pool size and client limits apply to each process, so multiply the pools in the budget below. Staging runs two with pools of 12, and the [local scale stack](../../tests/load/scale.yml) uses several.
 
 ### Why Wolverine bypasses PgBouncer
 
@@ -33,6 +33,10 @@ Transaction pooling can hand a client a different server connection between tran
 `Wolverine.Postgresql` 7.0.1 holds a long-lived connection named `wolverine-advisory-lock:WolverineEnvelopeStorage` and takes `pg_try_advisory_lock` on it to elect the node that runs storage agents. Through transaction pooling, an unlock could reach a server connection that never held the lock, or two nodes could believe they lead. A direct connection keeps the lock bound to the process that owns it.
 
 Our own SQL needs no session state. Job claims use `FOR UPDATE SKIP LOCKED`, completion locks posts with `FOR UPDATE`, and counting uses `ON CONFLICT DO UPDATE`, all inside transactions.
+
+### Why the durability connection skips the reset
+
+By default Npgsql runs `DISCARD ALL` when a pooled connection is used again. Wolverine opens one for almost every storage call, so under load `DISCARD ALL` was the most frequent statement in the Reports database. `No Reset On Close=true` removes it. The reset also releases forgotten advisory locks; without it, a lock that Wolverine fails to release stays until the pooled connection closes, and another node cannot take over leadership until then. Wolverine 7.0.1 releases its locks explicitly, and a [test](../../tests/ForumReports.Tests/ConnectionSplitTests.cs) checks that none remains after a host stops. Check this again when upgrading Wolverine.
 
 ### Why we keep Wolverine
 
@@ -47,11 +51,11 @@ Any transactional outbox with a durable inbox (MassTransit, NServiceBus or our o
 
    `PgBouncer pools (databases × roles × default_pool_size × processes) + (max replicas + rollout surge) × Σ durability pools + migrations + superuser reserve ≤ max_connections`
 
-   Each replica set adds four durability pools of ten and four advisory-lock connections: `4 × 10 + (replicas + surge) × 44 + reserve`. Staging's three VMs, one surge VM and a reserve of 30 need 246 of 250 ([ADR 0011](0011-staging-autoscaling.md)).
+   Each replica set adds four durability pools of ten and four advisory-lock connections: `4 × pool size × processes + (replicas + surge) × 44 + reserve`. On staging, three VMs, one surge VM and a reserve of 30 need 302 of 320 ([ADR 0011](0011-staging-autoscaling.md)).
 
 ## Verification
 
-- [ConnectionSplitTests](../../tests/ForumReports.Tests/ConnectionSplitTests.cs) fails if any advisory lock is held on the EF connection.
+- [ConnectionSplitTests](../../tests/ForumReports.Tests/ConnectionSplitTests.cs) fails if any advisory lock is held on the EF connection or remains after the host stops.
 - [JobLeaseTests](../../tests/ForumReports.Tests/JobLeaseTests.cs) adds columns under prepared moderation statements and runs them again.
 - The [scale test](../../tests/ForumReports.BrokerTests/Scale/ScaleTests.cs) runs several API processes with EF through PgBouncer when `Postgres__PooledConnectionString` is set. CI sets it.
 - [Terraform tests](../../terraform/app/release.tftest.hcl) require pooled EF and direct durability and migration connections in the staging Compose file.

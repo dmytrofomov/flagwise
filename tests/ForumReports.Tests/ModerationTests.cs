@@ -81,6 +81,27 @@ public class ModerationTests
     }
 
     [Fact]
+    public async Task Reports_of_one_message_are_stored_together_with_their_own_post_and_trace()
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        Guid[] posts = [await forum.CreatePostAsync(author, Flood), await forum.CreatePostAsync(author, "A calm answer.")];
+        await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(async db => await db.Posts.CountAsync() == 2));
+        var reports = Enumerable.Range(0, 6).Select(i =>
+            new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, posts[i % 2], "reason", true)
+            {
+                TraceParent = $"00-{Guid.NewGuid():N}-00000000000000{i + 10}-01",
+            }).ToArray();
+
+        await forum.DeliverAsync(new ReportsSubmitted(reports));
+        await forum.DeliverAsync(new ReportsSubmitted(reports));
+
+        await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(async db => await db.Reports.CountAsync() == 6));
+        var stored = await forum.WithModerationDbAsync(db => db.Reports.AsNoTracking().ToDictionaryAsync(r => r.ReportId));
+        Assert.All(reports, r => Assert.Equal((r.PostId, r.TraceParent), (stored[r.ReportId].PostId, stored[r.ReportId].TraceParent)));
+    }
+
+    [Fact]
     public async Task Overlapping_reports_and_redeliveries_reuse_one_computation_and_repeat_the_same_verdict()
     {
         var assessor = new CountingAssessor();

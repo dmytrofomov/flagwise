@@ -98,7 +98,7 @@ services:
         condition: service_healthy
     environment:
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=accounts;Username=accounts;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=accounts-ef
-      ConnectionStrings__Durability: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev;Maximum Pool Size=10;Application Name=accounts-durability
+      ConnectionStrings__Durability: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=accounts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -129,7 +129,7 @@ services:
         condition: service_healthy
     environment:
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=posts;Username=posts;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=posts-ef
-      ConnectionStrings__Durability: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev;Maximum Pool Size=10;Application Name=posts-durability
+      ConnectionStrings__Durability: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=posts-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -160,7 +160,7 @@ services:
         condition: service_healthy
     environment:
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=reports;Username=reports;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=reports-ef
-      ConnectionStrings__Durability: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev;Maximum Pool Size=10;Application Name=reports-durability
+      ConnectionStrings__Durability: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=reports-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum
@@ -193,7 +193,7 @@ services:
         condition: service_healthy
     environment:
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=moderation;Username=moderation;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=moderation-ef
-      ConnectionStrings__Durability: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev;Maximum Pool Size=10;Application Name=moderation-durability
+      ConnectionStrings__Durability: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=moderation-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: rabbitmq
       RabbitMq__User: forum

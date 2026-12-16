@@ -31,7 +31,8 @@
 - [x] Define an autoscaled service VM group, an internal load balancer and a load driver VM ([ADR 0011](decisions/0011-staging-autoscaling.md)).
 - [x] Measure fixed groups of one, two and three service VMs, then observe scale-out and scale-in under sustained load: the data VM limits all three near 100 reports/s ([results](../tests/load/README.md#private-staging-autoscaled-service-vms)).
 - [x] Batch submissions, verdicts and blocks. Locally, ten logical CPUs sustain 2000 reports/s for ten minutes inside the gates ([results](../tests/load/README.md#local-scale-stack)).
-- [ ] Deploy the batching to staging, then repeat the sustained run at 100 reports/s and above.
+- [x] Deploy the batching to staging, enlarge the data VM and tune batches: 12 vCPUs sustain 2300 reports/s for ten minutes inside the gates ([results](../tests/load/README.md#private-staging-batching-and-a-larger-data-vm)).
+- [ ] Observe scale-out from one to two service VMs at these rates.
 - [ ] Exercise sustained load, hot authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.
 - [ ] Publish capacity, cost and first bottleneck per replica count before autoscaling. Rehearse traffic limits and return to known-safe fixed capacity.
 

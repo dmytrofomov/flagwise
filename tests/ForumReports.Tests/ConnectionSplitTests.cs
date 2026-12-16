@@ -32,7 +32,8 @@ public class ConnectionSplitTests
     [Fact]
     public async Task Advisory_locks_are_held_only_on_the_durability_connection()
     {
-        var durability = TestPostgres.NewDatabase("accounts");
+        // The deployed setting: a closed connection keeps its session, so Wolverine must release its own locks.
+        var durability = new NpgsqlConnectionStringBuilder(TestPostgres.NewDatabase("accounts")) { NoResetOnClose = true }.ConnectionString;
         var owner = new NpgsqlConnectionStringBuilder(durability).Username!;
         // Wolverine renames its lock connection, so the EF side is told apart by a login role of its own.
         var efRole = $"ef_{Guid.NewGuid():N}"[..24];
@@ -48,18 +49,23 @@ public class ConnectionSplitTests
             // Membership inherits the owner's table privileges without its superuser attribute.
             await AdminAsync($"CREATE ROLE \"{efRole}\" LOGIN PASSWORD '{efRole}' IN ROLE \"{owner}\"");
 
-            await using var replica = new Replica(ef, durability);
-            using var client = replica.CreateClient();
-            (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
-
-            // Leadership election runs on a timer after startup, so the lock can take a while to appear.
             var database = new NpgsqlConnectionStringBuilder(durability).Database!;
-            string[] holders = [];
-            var deadline = DateTime.UtcNow.AddSeconds(60);
-            while ((holders = await AdvisoryLockHoldersAsync(database)).Length == 0 && DateTime.UtcNow < deadline)
-                await Task.Delay(250);
-            Assert.NotEmpty(holders);
-            Assert.All(holders, role => Assert.Equal(owner, role));
+            await using (var replica = new Replica(ef, durability))
+            {
+                using var client = replica.CreateClient();
+                (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
+
+                // Leadership election runs on a timer after startup, so the lock can take a while to appear.
+                string[] holders = [];
+                var deadline = DateTime.UtcNow.AddSeconds(60);
+                while ((holders = await AdvisoryLockHoldersAsync(database)).Length == 0 && DateTime.UtcNow < deadline)
+                    await Task.Delay(250);
+                Assert.NotEmpty(holders);
+                Assert.All(holders, role => Assert.Equal(owner, role));
+            }
+
+            // This process still pools the sessions. A lock left on one would block every other node.
+            Assert.Empty(await AdvisoryLockHoldersAsync(database));
         }
         finally
         {
