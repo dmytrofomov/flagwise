@@ -28,7 +28,7 @@ This leaves the data services and volumes in place. Verify writes with the [demo
 
 EF connections go through PgBouncer in transaction mode. Wolverine storage (`ConnectionStrings__Durability`) and `migrate` jobs connect to PostgreSQL directly ([ADR 0008](decisions/0008-connection-pooling.md)). Never route those through PgBouncer: Wolverine holds session advisory locks.
 
-Inspect connections by application name. Expect `<service>-ef` from PgBouncer, `<service>-durability` and one `wolverine-advisory-lock:â€¦` per service process.
+Inspect connections by application name. Expect `<service>-ef` from PgBouncer, `<service>-durability` and one `wolverine-advisory-lock:…` per service process.
 
 ```sh
 docker compose exec postgres psql -U forum -d postgres -c "SELECT usename, application_name, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 1, 2"
@@ -116,7 +116,7 @@ Before a model, endpoint, prompt, rules or policy switch, pause incoming reports
 
 ## Submission capacity
 
-Each Reports process accepts up to `Reporting:QueueCapacity` waiting items (default 1024) in each of the read and write queues. Active batches of up to 100 are additional. `Reporting:ReadWorkers` defaults to 2 and `Reporting:WriteWorkers` to 4, each in the range 1â€“64. A full queue rejects the request before insertion with HTTP 503. Wait at least the advertised second before retrying and spread retries in time. On shutdown the queues stop accepting new items and drain within the host shutdown budget.
+Each Reports process accepts up to `Reporting:QueueCapacity` waiting items (default 1024) in each of the read and write queues. Active batches of up to 100 are additional. `Reporting:ReadWorkers` defaults to 2 and `Reporting:WriteWorkers` to 4, each in the range 1–64. A full queue rejects the request before insertion with HTTP 503. Wait at least the advertised second before retrying and spread retries in time. On shutdown the queues stop accepting new items and drain within the host shutdown budget.
 
 Reports validates positive thresholds, reason limits, queue capacity and retry intervals at startup. A remote assessor requires an absolute HTTP(S) base URL and a nonempty model name. The model timeout must be a positive timer interval.
 

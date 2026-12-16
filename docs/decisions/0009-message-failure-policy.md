@@ -1,4 +1,4 @@
-# ADR 0009 Â· Retry handler failures by kind
+# ADR 0009 · Retry handler failures by kind
 
 **Accepted.** Wolverine retries a failed handler according to why it failed, not with one schedule for every exception. A database outage or an event that has not arrived yet no longer sends a message to dead-letter storage within a second.
 

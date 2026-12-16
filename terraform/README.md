@@ -61,11 +61,11 @@ A Terraform output describes desired state. A failed post-deployment check requi
 
 ### Roll back one API
 
-Check [schema and event compatibility](../docs/operations.md#upgrade-a-database). Find the last verified digest for that service in a successful run's `release.json`. Dispatch the same workflow with that service and its full `sha256:â€¦` digest. The workflow skips the build and repeats verification. Keep other services pinned. This does not undo migrations, data writes or infrastructure changes. If incompatible, deploy a forward fix.
+Check [schema and event compatibility](../docs/operations.md#upgrade-a-database). Find the last verified digest for that service in a successful run's `release.json`. Dispatch the same workflow with that service and its full `sha256:…` digest. The workflow skips the build and repeats verification. Keep other services pinned. This does not undo migrations, data writes or infrastructure changes. If incompatible, deploy a forward fix.
 
 ## Use it
 
-Use the generated IAP commands to forward local ports 5101â€“5104. Replace `SERVICE_VM` with a current VM name.
+Use the generated IAP commands to forward local ports 5101–5104. Replace `SERVICE_VM` with a current VM name.
 
 ```
 cd terraform/app
@@ -73,7 +73,7 @@ terraform output list_service_vms_command
 terraform output iap_tunnel_commands
 ```
 
-Run each tunnel for ports 5101â€“5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the broker VM, `forum-reports-mq`. Forward it through SSH instead, replacing the project and zone as needed.
+Run each tunnel for ports 5101–5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the broker VM, `forum-reports-mq`. Forward it through SSH instead, replacing the project and zone as needed.
 
 ```sh
 gcloud compute ssh forum-reports-mq --project PROJECT_ID --zone europe-central2-a --tunnel-through-iap -- -N -L 127.0.0.1:15672:127.0.0.1:15672

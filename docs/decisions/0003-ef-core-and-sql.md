@@ -1,4 +1,4 @@
-# ADR 0003 Â· Persistence and event delivery
+# ADR 0003 · Persistence and event delivery
 
 **Accepted.** EF Core owns operational state. Wolverine owns message durability in the service's `wolverine` schema. A state change and its outgoing events must commit together, even when RabbitMQ is unavailable.
 

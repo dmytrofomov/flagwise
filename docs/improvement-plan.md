@@ -4,7 +4,7 @@ Keep four independently deployed services, their Core and API projects, PostgreS
 
 P0 addresses correctness or unbounded degradation. P1 covers reliability and operations. P2 targets maintainability and measured efficiency. P3 covers larger experiments. Authentication is a prerequisite for real users regardless of sprint order.
 
-## Sprint 1 Â· Correctness and resilience
+## Sprint 1 · Correctness and resilience
 
 | ID | Priority | Change | Acceptance evidence |
 | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ P0 addresses correctness or unbounded degradation. P1 covers reliability and ope
 
 ### Verification status
 
-All six changes are implemented locally. The initial sizing was 6â€“9 developer days for Sprint 1, 8â€“14 for Sprint 2, 8â€“13 for Sprint 3 and 7â€“13 for Sprint 4.
+All six changes are implemented locally. The initial sizing was 6–9 developer days for Sprint 1, 8–14 for Sprint 2, 8–13 for Sprint 3 and 7–13 for Sprint 4.
 
 | Scope | Verified locally | Remaining evidence |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ All six changes are implemented locally. The initial sizing was 6â€“9 devel
 | FW-05 | Stable Helm pod template for the same revision and a changed template for a new image | Rebuild PgBouncer on Kind and verify the actual rollout under traffic |
 | FW-06 | [Complete and incomplete backend lists](../tests/deployment/test_release.py) and workflow shell syntax | Verify a real GCP rollout with the load driver running |
 
-## Sprint 2 Â· Messaging and recovery
+## Sprint 2 · Messaging and recovery
 
 - **FW-07 P1** Compare rendered Compose, Terraform and Helm settings in CI. Check database ownership, direct and pooled connections, image pairs and intentional profile differences.
 - **FW-08 P1** Add audited dead-letter inspection and replay with a dry run. Recover a block lost only by Posts and repeat the replay safely.
@@ -34,7 +34,7 @@ All six changes are implemented locally. The initial sizing was 6â€“9 devel
 - **FW-10 P1** Classify provider errors, respect retry hints and measure retries. Test a stalled provider and invalid responses without automatic enforcement.
 - **FW-11 P1 · Implemented locally.** Both producers use one compact envelope. Follow the [coordinated upgrade procedure](operations.md#changing-message-formats) before deployment or rollback.
 
-## Sprint 3 Â· Observability and performance
+## Sprint 3 · Observability and performance
 
 - **FW-12 P1** Offer an optional local Collector, Prometheus and Grafana profile. Trace a report across batches and graph latency, saturation, delivery, jobs and blocks. Add trace and log storage as needed.
 - **FW-14 P2** Resolve concurrent duplicate IDs in one query per batch. Verify order and simulate a failure after commit.
@@ -42,7 +42,7 @@ All six changes are implemented locally. The initial sizing was 6â€“9 devel
 - **FW-16 P2** Limit individual retries to failures isolated to a particular input. Measure fallback frequency and test systemic errors.
 - Repeat the load run with a popular author, bursts and slow inference. Publish latency, errors, backlog and final counts for each workload.
 
-## Sprint 4 Â· Infrastructure and maintainability
+## Sprint 4 · Infrastructure and maintainability
 
 - **FW-13 P2** Group related use cases consistently while preserving Core dependencies and service ownership.
 - **FW-17 P2** Compare CPU scaling with due job count and oldest job age under provider quotas.

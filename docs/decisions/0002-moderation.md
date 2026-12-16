@@ -1,4 +1,4 @@
-# ADR 0002 Â· Isolate inference from enforcement
+# ADR 0002 · Isolate inference from enforcement
 
 **Accepted.** A slow provider must leave the report recoverable without tying up a message handler or database transaction.
 
