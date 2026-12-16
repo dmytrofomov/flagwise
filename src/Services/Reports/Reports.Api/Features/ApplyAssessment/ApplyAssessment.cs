@@ -15,23 +15,13 @@ public sealed class ApplyAssessments(IDbContextOutbox<ReportsDbContext> outbox, 
     public async Task HandleAsync(ReportsAssessed[] messages, CancellationToken ct)
     {
         await ApplyAsync([.. messages.SelectMany(m => m.Verdicts)], ct);
-        Reject(messages.Where(m => m.Verdicts.Any(v => !IsKnown(v))));
-    }
 
-    public async Task HandleAsync(ReportAssessed[] verdicts, CancellationToken ct)
-    {
-        await ApplyAsync(verdicts, ct);
-        Reject(verdicts.Where(v => !IsKnown(v)));
+        // The known verdicts are committed, so only messages with an unknown one leave for dead-letter storage.
+        var rejected = messages.Where(m => !m.Verdicts.All(IsKnown)).ToArray<object>();
+        if (rejected.Length > 0) throw ApplyItemException.DeadLetterAndAckOthers(rejected);
     }
 
     private static bool IsKnown(ReportAssessed verdict) => verdict.Verdict is ReportStatus.Valid or ReportStatus.Rejected;
-
-    // The known verdicts are committed, so only messages with an unknown one leave for dead-letter storage.
-    private static void Reject(IEnumerable<object> messages)
-    {
-        var rejected = messages.ToArray();
-        if (rejected.Length > 0) throw ApplyItemException.DeadLetterAndAckOthers(rejected);
-    }
 
     private async Task ApplyAsync(ReportAssessed[] verdicts, CancellationToken ct)
     {

@@ -1,147 +1,149 @@
-# План: 10 000 репортів/с на 12 vCPU
+# Plan: 10,000 reports per second on 12 vCPUs
 
-Статус: пропозиція. Нічого з описаного ще не побудовано. Числа без позначки «виміряно» – розрахунок, який має підтвердити прототип.
+**Proposal.** Nothing described here is built. Figures not marked as measured are estimates that a prototype must confirm.
 
-## Мета
+## Goal
 
-- 10 000 поданих репортів/с упродовж щонайменше 10 хвилин на 12 vCPU, без урахування генератора навантаження.
-- Ті самі [пороги](../tests/load/README.md), що й зараз: HTTP p95 ≤ 250 мс, p99 ≤ 500 мс; вердикт p99 ≤ 2 с; блокування p99 ≤ 3 с; 0 помилок; точні лічильники.
-- Падіння однієї машини з трьох не втрачає жодного репорту, на який клієнт отримав `201`.
+- 10,000 submitted reports per second for at least ten minutes on 12 vCPUs, not counting the load driver.
+- The same [targets](capacity.md#targets) as today, with zero errors and exact counters.
+- Losing one of three machines loses no report that a client saw accepted with `201`.
 
-Поза планом: автентифікація, апеляції, кілька регіонів.
+Out of scope: authentication, appeals and multiple regions.
 
-## Чому не нинішня архітектура
+## Why not the current architecture
 
-Виміряно локально на 10 логічних CPU, модерація без LLM ([результати](../tests/load/README.md#local-scale-stack)):
+Measured locally on 10 logical CPUs with the offline rules ([results](capacity.md#local-runs)):
 
-| Репортів/с | Тривалість | Ядер | CPU на репорт | Ядер на 10 000/с за тієї ж ціни |
+| Reports/s | Duration | Cores | CPU per report | Cores for 10,000/s at that cost |
 | ---: | ---: | ---: | ---: | ---: |
-| 2000 | 10 хв | 5,7 | 2,9 мс | 29 |
-| 3500 | 60 с | 7,7 | 2,2 мс | 22 |
+| 2000 | 10 min | 5.7 | 2.9 ms | 29 |
+| 3500 | 60 s | 7.7 | 2.2 ms | 22 |
 
-З навантаженням репорт дешевшає, бо пачки більші. Але значна частина ціни лишається: кілька транзакцій PostgreSQL на репорт, таблиці inbox/outbox і пересилання між сервісами. Потрібно близько 0,6 мс.
+Reports get cheaper under load because batches grow. Much of the cost remains: several PostgreSQL transactions per report, inbox and outbox tables, and transfers between services. The goal needs about 0.6 ms.
 
-Перш ніж писати нову систему, перевіряємо дешевший варіант: **об'єднати Reports і Moderation в один сервіс** на нинішньому стеку. Пересилання між ними зникне, а гарантії PostgreSQL лишаться. Оцінка – 1–1,3 мс на репорт, тобто орієнтовно 7000–9000/с без запасу. Якщо цього вистачає для реальної потреби, журнал не потрібен.
+Before writing a new system, test a cheaper option: **merge Reports and Moderation into one service** on the current stack. The transfer between them disappears and PostgreSQL's guarantees stay. The estimate is 1–1.3 ms per report, roughly 7,000–9,000 reports per second with no headroom. If that covers the real need, the log is unnecessary.
 
-## Бюджет
+## Budget
 
-| Частина | Ядер | мс CPU на репорт |
+| Part | Cores | CPU ms per report |
 | --- | ---: | ---: |
-| HTTP, дублікати, лічильники | 2,0 | 0,20 |
-| Redpanda, три копії | 1,5 | 0,15 |
-| Модерація правилами | 0,5 | 0,05 |
-| PostgreSQL, запис для читання | 1,5 | 0,15 |
-| Мережа, ОС, телеметрія | 0,5 | 0,05 |
-| **Разом** | **6,0 з 12** | **0,60** |
+| HTTP, duplicates, counters | 2.0 | 0.20 |
+| Redpanda, three copies | 1.5 | 0.15 |
+| Moderation by rules | 0.5 | 0.05 |
+| PostgreSQL, writes for reading | 1.5 | 0.15 |
+| Network, OS, telemetry | 0.5 | 0.05 |
+| **Total** | **6.0 of 12** | **0.60** |
 
-Половина вільна навмисно. Якщо впаде одна з трьох машин, решта 8 ядер працюватимуть приблизно на 75%.
+Half is free on purpose. If one of three machines fails, the other 8 cores run at about 75%.
 
-## Архітектура
+## Architecture
 
-Три однакові машини по 4 vCPU. PostgreSQL працює на одній із них.
+Three identical machines with 4 vCPUs each. PostgreSQL runs on one of them.
 
+```mermaid
+flowchart LR
+    C[Client] --> LB[Load balancer] --> H[Any machine]
+    H --> L[(Redpanda<br/>48 partitions × 3 copies)]
+    L --> O[Partition owner<br/>duplicates, counters, verdicts, rules]
+    O -->|decision| H
+    O --> B[(blocks)] --> M[Memory of every machine]
+    O -->|unclear posts| A[LLM] -->|verdict| L
+    L --> S[Hot standby<br/>same state]
+    L --> W[Batch writer] --> P[(PostgreSQL<br/>search and support)]
 ```
-Клієнт → балансувальник → будь-яка машина
-   → Redpanda, 48 партицій × 3 копії   (партицію видно з ID поста)
-        ├→ власник партиції   → читає журнал, вирішує, відповідає клієнтові
-        │     ├ пам'ять: дублікати, лічильник, вердикти
-        │     ├ правила модерації прямо тут
-        │     ├→ блокування   → у пам'ять усіх машин
-        │     └→ сумнівне     → LLM → вердикт назад у журнал
-        ├→ гаряча заміна      → читає те саме, тримає готовий стан
-        └→ запис пачками      → PostgreSQL (пошук, підтримка)
-```
 
-### Технології
+The post ID contains the partition, so any machine can route a report.
 
-| Вибір | Навіщо | Запасний варіант |
+### Technologies
+
+| Choice | Purpose | Fallback |
 | --- | --- | --- |
-| Redpanda | Журнал і джерело правди; одне ядро на машину | Apache Kafka: той самий протокол |
-| .NET 11 | Код і досвід команди вже на C# | Rust, якщо етап 0 не вкладеться в бюджет |
-| Пам'ять і знімки | Стан власника партиції | RocksDB, коли стан не вміщається в пам'ять |
-| PostgreSQL | Лише для читання | – |
+| Redpanda | The log and source of truth, one core per machine | Apache Kafka: the same protocol |
+| .NET 11 | The existing code is C# | Rust, if stage 0 misses the budget |
+| Memory and snapshots | The partition owner's state | RocksDB when the state does not fit in memory |
+| PostgreSQL | Reading only | None |
 
-Ліцензія Redpanda (BSL) обмежує продаж її як хмарного сервісу. Перед вибором це треба перевірити для свого випадку.
+Redpanda's license (BSL) restricts offering it as a hosted service. Check it for the intended use first.
 
-### Теми журналу
+### Topics
 
-| Тема | Ключ | Зміст | Зберігання |
+| Topic | Key | Content | Retention |
 | --- | --- | --- | --- |
-| `author-events` | ID автора | Пости, репорти, вердикти LLM, зміни версії правил | До знімка, далі архів |
-| `llm-requests` | ID автора | Сумнівні пости | За часом |
-| `blocks` | ID автора | Заблоковані автори | Останнє значення |
+| `author-events` | Author ID | Posts, reports, LLM verdicts, rules version changes | Until the snapshot, then archive |
+| `llm-requests` | Author ID | Unclear posts | By time |
+| `blocks` | Author ID | Blocked authors | Latest value |
 
-Усе про автора лежить в одній партиції, тому пост завжди йде раніше за репорти на нього. Окремої теми стану немає: його завжди можна обчислити з `author-events`.
+Everything about one author is in one partition, so a post always precedes its reports. There is no separate state topic: the state can always be computed from `author-events`.
 
-## Шлях репорту
+## The path of a report
 
-1. Машина, що прийняла запит, перевіряє у своїй копії `blocks`, чи не заблокований той, хто скаржиться, і якщо так, відповідає `403`. Інакше визначає партицію автора з ID поста й дописує репорт у журнал.
-2. Журнал зберігає його щонайменше на двох машинах із трьох.
-3. Власник партиції читає репорт **назад із журналу**. Перший запис пари «хто – на кого» стає репортом, наступні – дублікатами. Тут же перевіряється, чи існує пост.
-4. Власник повідомляє рішення машині, що прийняла запит, і клієнт отримує `201`, `404` або `409`.
-5. Якщо вердикт для поста вже є, він застосовується одразу. Інакше власник застосовує правила. Лише сумнівний пост іде до LLM, один раз, а не для кожного репорту.
-6. На порозі власник записує блокування в `blocks`.
-7. Окремий процес переносить зміни в PostgreSQL пачками.
+1. The receiving machine checks its copy of `blocks`. A blocked reporter gets `403`. Otherwise it reads the author's partition from the post ID and appends the report to the log.
+2. The log stores the report on at least two of three machines.
+3. The partition owner reads it **back from the log**. The first record of a reporter and author pair becomes the report, later ones are duplicates. The owner also checks that the post exists.
+4. The owner sends the decision to the receiving machine, and the client gets `201`, `404` or `409`.
+5. A known verdict for the post applies at once. Otherwise the owner applies the rules. Only an unclear post goes to the LLM, once per post and not per report.
+6. At the threshold the owner writes the block to `blocks`.
+7. A separate process copies changes to PostgreSQL in batches.
 
-## Підходи
+## Approach
 
-1. **Рішення ухвалює журнал.** Порядок записів один для всіх, тому навіть дві машини, які вважають себе власником, дійдуть однакового висновку. Транзакції журналу й захист від старого власника не потрібні. Ціна – додаткові мілісекунди на читання назад.
-2. **Обробка повністю повторювана.** Однаковий журнал завжди дає однаковий стан. Час береться з події, а нова версія правил вмикається записом у журналі, інакше власник і заміна можуть розійтися. З тієї ж причини блокування того, хто скаржиться, перевіряється до запису: `blocks` – інша тема, і порядок між ними не гарантований.
-3. **Гаряча заміна.** Друга машина читає ту саму партицію й тримає готовий стан. Ціну цього в CPU і пам'яті міряємо на етапі 3.
-4. **Повтори безпечні.** Блокування й запити до LLM мають сталі ID. Новий власник надсилає знову все, на що ще немає відповіді.
-5. **Повторний запис того самого запиту.** Якщо журнал отримав репорт двічі через повтор мережі, він має той самий ID, і це не дублікат.
-6. **Знімки поза машиною.** Старі події видаляємо лише після того, як знімок збережено окремо від цієї машини.
-7. **Обмеження прийому.** При перевантаженні система відповідає `429`, а не нарощує чергу.
-8. **Групування без таймера.** Поки пишеться одна група, збирається наступна, як зараз у [записі репортів](../src/Services/Reports/Reports.Api/Features/SubmitReport/GroupedWork.cs).
+1. **The log decides.** Record order is the same for everyone, so even two machines that both believe they own a partition reach the same result. Log transactions and fencing are unnecessary. The price is a few milliseconds for reading back.
+2. **Processing is deterministic.** The same log always gives the same state. Time comes from the event, and a new rules version starts with a record in the log; otherwise the owner and the standby could differ. For the same reason the reporter's block is checked before the write: `blocks` is another topic, and order between topics is not guaranteed.
+3. **Hot standby.** A second machine reads the same partition and keeps the state ready. Stage 3 measures its cost in CPU and memory.
+4. **Repeats are safe.** Blocks and LLM requests have stable IDs. A new owner sends everything unanswered again.
+5. **Repeated writes of one request.** If a network retry puts a report in the log twice, both records carry the same ID and the second is not a duplicate report.
+6. **Snapshots leave the machine.** Old events are deleted only after a snapshot is stored elsewhere.
+7. **Admission control.** Under overload the system answers `429` instead of growing a queue.
+8. **Grouping without a timer.** While one group is written the next one collects, as [submissions](../src/Services/Reports/Reports.Api/Features/SubmitReport/GroupedWork.cs) do today.
 
-### Як тримати .NET дешевим
+### Keeping .NET cheap
 
-- Події у двійковому форматі, JSON лише на вході HTTP і через генератор коду.
-- Стан у масивах структур, а не в мільйонах об'єктів, щоб не навантажувати збирач сміття.
-- Номер партиції всередині ID нового поста. Для старих постів потрібна таблиця відповідності.
+- Binary events. JSON only at the HTTP edge, through source generation.
+- State in arrays of structs instead of millions of objects, to spare the garbage collector.
+- The partition number inside the ID of a new post. Existing posts need a lookup table.
 
-### Правило AGENTS.md, яке доведеться змінити
+### A rule that would change
 
-Зараз дублікати й поріг гарантує база даних. Тут їх гарантує порядок журналу й повторювана обробка. Це потребує окремого рішення (ADR) до етапу 1.
+Today the [database guarantees](../AGENTS.md#rules) duplicate prevention and the threshold. Here the order of the log and deterministic processing would. This needs its own decision record before stage 1.
 
-## Етапи
+## Stages
 
-Наступний етап починається лише після виконання умови попереднього.
+Each stage starts only after the previous one meets its condition.
 
-| Етап | Що робимо | Умова переходу |
+| Stage | Work | Condition |
 | --- | --- | --- |
-| **0а. Прототип журналу** | HTTP → журнал → читання назад → дублікати й лічильник | 10 000/с 10 хв, HTTP у порогах, до 0,35 мс CPU на репорт разом із Redpanda |
-| **0б. Об'єднаний сервіс** | Reports і Moderation разом на нинішньому стеку | Виміряно ціну репорту й стелю |
-| **Вибір** | Порівняти 0а і 0б з реальною потребою | Рішення записано в ADR |
-| 1. Повний шлях | Модерація правилами й блокування | Вердикт p99 ≤ 2 с, блокування p99 ≤ 3 с |
-| 2. Читання | Запис у PostgreSQL пачками | Відставання до 5 с, до 0,6 мс CPU на репорт загалом |
-| 3. Відмови | Гаряча заміна; вбити машину, брокер, власника партиції, PostgreSQL | 0 втрачених репортів, відновлення до 30 с |
-| 4. Перехід | Нова система паралельно зі старою, звірка лічильників | Повний збіг |
-| 5. GCP | Той самий тест на трьох VM | Ті самі пороги |
+| **0a. Log prototype** | HTTP → log → read back → duplicates and counter | 10,000/s for 10 min, HTTP within targets, at most 0.35 ms CPU per report including Redpanda |
+| **0b. Merged service** | Reports and Moderation together on the current stack | Cost per report and ceiling measured |
+| **Choice** | Compare 0a and 0b with the real need | Decision recorded |
+| 1. Full path | Moderation by rules, and blocks | Verdict p99 ≤ 2 s, block p99 ≤ 3 s |
+| 2. Reading | Batched writes to PostgreSQL | At most 5 s behind, at most 0.6 ms CPU per report in total |
+| 3. Failures | Hot standby; kill a machine, the broker, a partition owner, PostgreSQL | No lost reports, recovery within 30 s |
+| 4. Transition | The new system beside the old one, counters compared | Full match |
+| 5. Google Cloud | The same test on three VMs | The same targets |
 
-Обидва прототипи живуть окремо й не змінюють нинішні сервіси. Якщо 0а не проходить, зупиняємося, не переписавши всю систему.
+Both prototypes live apart and leave the current services unchanged. If 0a fails, stop there without having rewritten the system.
 
-### Перехід (етап 4)
+### Transition (stage 4)
 
-1. Перенести пости, пари, лічильники й блокування з PostgreSQL у журнал.
-2. Надсилати копію живих репортів у нову систему без впливу на користувачів.
-3. Порівнювати лічильники й блокування, доки вони не збігатимуться повністю.
-4. Перемкнути прийом. Стару систему тримати готовою до повернення й переносити в неї зміни, зроблені після перемикання.
+1. Copy posts, pairs, counters and blocks from PostgreSQL to the log.
+2. Send a copy of live reports to the new system without affecting users.
+3. Compare counters and blocks until they match completely.
+4. Switch intake. Keep the old system ready to return, and copy changes made after the switch back to it.
 
-## Ризики
+## Risks
 
-- **LLM.** За профілю нашого тесту (5 репортів на пост) 10 000 репортів/с дають 2000 нових постів/с. Пропускати всі через LLM нереально дорого. Правила мають відсіювати майже все, а LLM отримувати лише сумнівні пости. Їхні вердикти не вкладуться у 2 с, тому для них потрібен окремий поріг.
-- **Обсяг даних.** Постійні 10 000/с – це 864 млн репортів на добу, орієнтовно 250 ГБ журналу на кожну копію. Для піків це не проблема. Для постійного потоку потрібні короткий термін зберігання, архів і менше даних у PostgreSQL.
-- **Надпопулярний автор** упирається в один потік, бо його партицію не можна розділити.
-- **Нерівні партиції.** Кілька гарячих авторів на одній машині можуть перевантажити її раніше за інші.
-- **Пам'ять.** Пари «хто – на кого» ростуть разом із форумом і зберігаються двічі, у власника й заміни. Їхній розмір треба оцінити до етапу 1.
-- **Квота GCP** – 12 vCPU на весь проєкт. Для генератора навантаження потрібна більша квота або окремий проєкт.
-- **Локальні ядра**, найімовірніше, швидші за GCP vCPU. Остаточний результат дає лише етап 5.
+- **LLM.** With five reports per post, 10,000 reports per second mean 2,000 new posts per second. Sending all of them to an LLM is unrealistically expensive. Rules must settle nearly all posts. LLM verdicts will not fit in 2 s and need their own target.
+- **Data volume.** A constant 10,000/s is 864 million reports a day, roughly 250 GB of log per copy. Peaks are no problem. A constant stream needs short retention, an archive and less data in PostgreSQL.
+- **One extremely popular author** is limited to one thread, because a partition cannot be split.
+- **Uneven partitions.** A few busy authors on one machine can overload it before the others.
+- **Memory.** Reporter and author pairs grow with the forum and are stored twice, by the owner and the standby. Estimate their size before stage 1.
+- **Quota.** The Google Cloud project has 12 vCPUs in total. The load driver needs a larger quota or another project.
+- **Core speed.** Cloud vCPUs may be slower than local cores. Only stage 5 gives the final result.
 
-## Що треба вирішити
+## Open questions
 
-1. 10 000/с – це короткий пік чи постійний потік? Від цього залежать зберігання й диски.
-2. Яка частка постів має доходити до LLM і скільки можна чекати на такий вердикт?
-3. Чи прийнятно, що список для підтримки відстає до 5 секунд?
+1. Is 10,000/s a short peak or a constant stream? Retention and disks depend on it.
+2. What share of posts should reach the LLM, and how long may such a verdict take?
+3. May the support view lag by up to 5 seconds?
 
-Для етапу 0 відповіді не потрібні.
+Stage 0 does not need the answers.

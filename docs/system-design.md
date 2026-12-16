@@ -27,7 +27,7 @@ Flagwise runs four independent .NET services. Each [service directory](../src/Se
 
 ## Limits
 
-The demo runs one instance per service. The [scale test](../tests/ForumReports.BrokerTests/Scale/ScaleTests.cs) exercises two replicas and worker recovery. [Production capacity](decisions/0007-horizontal-scaling.md) remains unmeasured.
+The demo runs one instance per service. The [scale test](../tests/ForumReports.BrokerTests/Scale/ScaleTests.cs) exercises two replicas and worker recovery. Private staging sustains [2300 reports per second](capacity.md) with the offline rules. A multi-zone deployment and a remote model remain unmeasured.
 
 Local projections trade immediate consistency for independent service availability. A blocked user can still write briefly. Five reports on one post can amplify a single wrong decision. The system has no appeal or unblock workflow.
 

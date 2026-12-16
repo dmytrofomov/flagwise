@@ -1,6 +1,6 @@
 # ADR 0007 · Cloud-agnostic deployment and horizontal scaling
 
-**Proposed.** Scale each service independently using the same tested image on every compatible host. The [current demo](../../terraform/README.md) runs one replica per service on one VM. [Migration jobs](../operations.md#upgrade-a-database) run separately. [Health probes and shutdown](../operations.md#health-and-shutdown) follow the lifecycle contract below.
+**Proposed.** Scale each service independently using the same tested image on every compatible host. [Private staging](../../terraform/README.md) runs one or two identical VMs with all four services ([ADR 0011](0011-staging-autoscaling.md)). [Migration jobs](../operations.md#upgrade-a-database) run separately. [Health probes and shutdown](../operations.md#health-and-shutdown) follow the lifecycle contract below.
 
 ## Deployment contract
 
@@ -27,4 +27,4 @@ Start with fixed replicas across zones behind a private load balancer. Evaluate 
 - Budget `(max replicas + rollout surge) × pool limits` across all workloads per database instance, including Wolverine. Reserve connections for operations and migrations. [ADR 0008](0008-connection-pooling.md) routes EF through PgBouncer and keeps Wolverine storage direct.
 - Bound outbox growth during outages. Define and test a [policy](../assumptions.md) for stale block projections before rejecting writes. Keep schema and events compatible with adjacent releases until old consumers and queued payloads drain.
 
-The [roadmap](../roadmap.md#1-cloud-portability-and-horizontal-scaling) defines the evidence needed before rollout.
+The [roadmap](../roadmap.md#2-cloud-operations) lists the evidence still missing.

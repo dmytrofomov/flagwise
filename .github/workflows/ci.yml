@@ -39,6 +39,7 @@ jobs:
         run: |
           dotnet list ForumReports.slnx package --vulnerable --include-transitive | tee vulnerable.txt
           ! grep -q "has the following vulnerable packages" vulnerable.txt
+      - run: dotnet format ForumReports.slnx --verify-no-changes --no-restore
       - run: dotnet build ForumReports.slnx --configuration Release --no-restore
       - run: dotnet test ForumReports.slnx --configuration Release --no-build
 

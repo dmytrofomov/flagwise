@@ -8,9 +8,8 @@ public static class ForumTopology
         new Dictionary<string, Type[]>
         {
             ["accounts"] = [typeof(UserReportThresholdReached)],
-            ["posts"] = [typeof(UserCreated), typeof(UserBlocked), typeof(UsersBlocked)],
-            ["reports"] = [typeof(UserCreated), typeof(PostCreated), typeof(UserBlocked), typeof(UsersBlocked), typeof(ReportAssessed),
-                typeof(ReportsAssessed)],
+            ["posts"] = [typeof(UserCreated), typeof(UsersBlocked)],
+            ["reports"] = [typeof(UserCreated), typeof(PostCreated), typeof(UsersBlocked), typeof(ReportsAssessed)],
             ["moderation"] = [typeof(PostCreated), typeof(ReportSubmitted), typeof(ReportsSubmitted)],
         };
 

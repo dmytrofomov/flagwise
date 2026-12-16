@@ -1,7 +1,7 @@
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
-using Wolverine.EntityFrameworkCore;
 using Wolverine;
+using Wolverine.EntityFrameworkCore;
 
 namespace Accounts.Api;
 

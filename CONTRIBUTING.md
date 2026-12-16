@@ -19,6 +19,7 @@ Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) and
 ```sh
 docker compose up -d --wait postgres rabbitmq
 dotnet restore ForumReports.slnx --locked-mode
+dotnet format ForumReports.slnx --verify-no-changes --no-restore
 dotnet build ForumReports.slnx --configuration Release --no-restore
 dotnet test ForumReports.slnx --configuration Release --no-build
 dotnet test tests/ForumReports.BrokerTests --configuration Release -p:RestoreLockedMode=true --filter "Category!=Scale"
@@ -33,7 +34,7 @@ Use `docker compose stop` when finished. Compose runs separate [migration jobs](
 
 The [scale test](tests/ForumReports.BrokerTests/Scale/ScaleTests.cs) runs the built APIs on ephemeral loopback ports with production Wolverine coordination, isolated databases and a unique RabbitMQ queue prefix. Allow up to eight API processes. A local HTTP stub holds four concurrent assessments. No external model or key is needed.
 
-The test waits for the real 75-second lease after killing one Moderation process. Linux sends SIGTERM to the other retiring processes. Windows stops them forcibly. The test checks correctness under traffic. Capacity and throughput require a separate [benchmark](tests/load/README.md#step-up-capacity).
+The test waits for the real 75-second lease after killing one Moderation process. Linux sends SIGTERM to the other retiring processes. Windows stops them forcibly. The test checks correctness under traffic. Capacity and throughput require a separate [load test](tests/load/README.md).
 
 To send EF traffic through PgBouncer as staging does ([ADR 0008](docs/decisions/0008-connection-pooling.md)), start it with `docker compose up -d pgbouncer` and set `Postgres__PooledConnectionString` to `Host=127.0.0.1;Port=6432;Username=forum;Password=forum-local-dev`. Migrations and Wolverine storage stay on the direct connection. CI runs the scale test this way.
 

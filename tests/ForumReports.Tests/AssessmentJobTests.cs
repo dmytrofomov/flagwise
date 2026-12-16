@@ -150,7 +150,7 @@ public class AssessmentJobTests
     {
         static string Id(string model, string url, string key, int timeout) =>
             new AssessmentConfiguration(Options.Create(new ModelOptions
-                { Model = model, BaseUrl = url, ApiKey = key, TimeoutSeconds = timeout })).Id;
+            { Model = model, BaseUrl = url, ApiKey = key, TimeoutSeconds = timeout })).Id;
         var first = Id("v1", "https://example.org", "key", 10);
         Assert.Equal(first, Id("v1", "https://example.org/", "rotated", 30));
         Assert.NotEqual(first, Id("v2", "https://example.org", "key", 10));

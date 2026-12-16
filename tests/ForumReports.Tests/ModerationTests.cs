@@ -4,8 +4,8 @@ using System.Text.Json;
 using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using Microsoft.EntityFrameworkCore;
-using Wolverine;
 using Moderation.Api;
+using Wolverine;
 
 namespace ForumReports.Tests;
 
@@ -70,11 +70,19 @@ public class ModerationTests
         var reportId = Guid.NewGuid();
         await forum.WithReportsDbAsync(async db =>
         {
-            db.Reports.Add(new Reports.Core.Report { Id = reportId, ReporterId = Guid.NewGuid(), ReportedUserId = author,
-                PostId = Guid.NewGuid(), Reason = "reason", Status = "pending", CreatedAtUtc = DateTime.UtcNow });
+            db.Reports.Add(new Reports.Core.Report
+            {
+                Id = reportId,
+                ReporterId = Guid.NewGuid(),
+                ReportedUserId = author,
+                PostId = Guid.NewGuid(),
+                Reason = "reason",
+                Status = "pending",
+                CreatedAtUtc = DateTime.UtcNow
+            });
             return await db.SaveChangesAsync();
         });
-        var assessment = new ReportAssessed(reportId, author, verdict, rule, "test", "fake", "1");
+        var assessment = new ReportsAssessed([new(reportId, author, verdict, rule, "test", "fake", "1")]);
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => forum.DeliverAsync(assessment))));
         Assert.Equal(count, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
         Assert.Equal(verdict, (await forum.GetReportSummaryAsync(author)).Reports.Single().Status);
@@ -164,8 +172,8 @@ public class ModerationTests
         var mismatch = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true);
         await Assert.ThrowsAsync<MessageRejectedException>(() => forum.DeliverToModerationAsync(new AssessReportLater(mismatch)));
         Assert.Equal(mismatch, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(mismatch))).PoisonItems));
-        var verdict = new ReportAssessed(Guid.NewGuid(), author, "unknown", null, "why", "fake", "1");
-        Assert.Equal(verdict, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(verdict))).PoisonItems));
+        var verdict = new ReportsAssessed([new(Guid.NewGuid(), author, "unknown", null, "why", "fake", "1")]);
+        Assert.Same(verdict, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(verdict))).PoisonItems));
         Assert.Empty(forum.Published<ReportAssessed>());
     }
 
@@ -230,8 +238,16 @@ public class ModerationTests
         await forum.WithReportsDbAsync(async db =>
         {
             foreach (var id in ids)
-                db.Reports.Add(new Reports.Core.Report { Id = id, ReporterId = Guid.NewGuid(), ReportedUserId = author,
-                    PostId = post, Reason = "reason", Status = "pending", CreatedAtUtc = DateTime.UtcNow });
+                db.Reports.Add(new Reports.Core.Report
+                {
+                    Id = id,
+                    ReporterId = Guid.NewGuid(),
+                    ReportedUserId = author,
+                    PostId = post,
+                    Reason = "reason",
+                    Status = "pending",
+                    CreatedAtUtc = DateTime.UtcNow
+                });
             return await db.SaveChangesAsync();
         });
         ReportAssessed Verdict(Guid id, string verdict) => new(id, author, verdict, "R1", "test", "fake", "1");
@@ -276,8 +292,16 @@ public class ModerationTests
                 for (var i = 0; i < 12; i++)
                 {
                     var id = Guid.NewGuid();
-                    db.Reports.Add(new Reports.Core.Report { Id = id, ReporterId = Guid.NewGuid(), ReportedUserId = author,
-                        PostId = Guid.NewGuid(), Reason = "reason", Status = "pending", CreatedAtUtc = DateTime.UtcNow });
+                    db.Reports.Add(new Reports.Core.Report
+                    {
+                        Id = id,
+                        ReporterId = Guid.NewGuid(),
+                        ReportedUserId = author,
+                        PostId = Guid.NewGuid(),
+                        Reason = "reason",
+                        Status = "pending",
+                        CreatedAtUtc = DateTime.UtcNow
+                    });
                     verdicts.Add(new(id, author, "valid", "R1", "test", "fake", "1"));
                 }
             return await db.SaveChangesAsync();
@@ -287,7 +311,7 @@ public class ModerationTests
         await Task.WhenAll(Enumerable.Range(0, 8).Select(seed => Task.Run(async () =>
         {
             foreach (var batch in verdicts.OrderBy(v => HashCode.Combine(v.ReportId, seed)).Chunk(7))
-                await forum.DeliverToReportsAsync(batch);
+                await forum.DeliverToReportsAsync(new[] { new ReportsAssessed(batch) });
         })));
 
         await forum.WaitUntilQuietAsync();
@@ -309,9 +333,19 @@ public class ModerationTests
         Assert.Equal(1, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
         Assert.Equal(0, assessor.Calls);
         var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
-        var report = new Reports.Core.Report { Id = id, ReporterId = id, ReportedUserId = id, PostId = id,
-            RuleId = "R1", Explanation = "Stored moderation details", Assessor = "fake", RulesVersion = "1",
-            Reason = "reason", CreatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var report = new Reports.Core.Report
+        {
+            Id = id,
+            ReporterId = id,
+            ReportedUserId = id,
+            PostId = id,
+            RuleId = "R1",
+            Explanation = "Stored moderation details",
+            Assessor = "fake",
+            RulesVersion = "1",
+            Reason = "reason",
+            CreatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+        };
         Assert.Equal("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"reporterId\":\"00000000-0000-0000-0000-000000000001\",\"reportedUserId\":\"00000000-0000-0000-0000-000000000001\",\"postId\":\"00000000-0000-0000-0000-000000000001\",\"reason\":\"reason\",\"createdAtUtc\":\"2026-01-01T00:00:00Z\"}",
             JsonSerializer.Serialize(Reports.Api.ReportResponse.From(report), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         Assert.Equal($"{{\"ReportId\":\"{id}\",\"ReporterId\":\"{id}\",\"ReportedUserId\":\"{id}\",\"PostId\":\"{id}\",\"Reason\":\"reason\"}}",

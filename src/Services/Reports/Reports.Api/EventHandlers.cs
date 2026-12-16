@@ -15,11 +15,9 @@ public class RememberBlockedUser(ReportsDbContext db)
     private static readonly System.Diagnostics.Metrics.Histogram<double> TimeToBlock =
         ForumTelemetry.Meter.CreateHistogram<double>("reports.threshold_to_block", "s");
 
-    public Task HandleAsync(UsersBlocked[] messages, CancellationToken ct) =>
-        HandleAsync([.. messages.SelectMany(m => m.Users)], ct);
-
-    public async Task HandleAsync(UserBlocked[] users, CancellationToken ct)
+    public async Task HandleAsync(UsersBlocked[] messages, CancellationToken ct)
     {
+        UserBlocked[] users = [.. messages.SelectMany(m => m.Users)];
         var added = await db.RememberBlockedUsersAsync([.. users.Select(u => u.UserId)], ct);
         if (added.Count == 0 || !TimeToBlock.Enabled) return;
 

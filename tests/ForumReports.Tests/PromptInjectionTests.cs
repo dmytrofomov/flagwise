@@ -90,7 +90,9 @@ public class PromptInjectionTests
 
     private static IOptions<ModelOptions> Settings() => Options.Create(new ModelOptions
     {
-        BaseUrl = "https://model.example/v1", Model = "fake-model", TimeoutSeconds = 5,
+        BaseUrl = "https://model.example/v1",
+        Model = "fake-model",
+        TimeoutSeconds = 5,
     });
 
     /// <summary>Return the injected response after the marker, otherwise use the offline assessor.</summary>

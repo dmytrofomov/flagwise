@@ -14,7 +14,11 @@ public record ReportResponse(Guid Id, Guid ReporterId, Guid ReportedUserId, Guid
     public string? RulesVersion { get; init; }
     public static ReportResponse From(Report r, bool moderated = false) =>
         new(r.Id, r.ReporterId, r.ReportedUserId, r.PostId, r.Reason, r.CreatedAtUtc)
-        { Status = moderated ? r.Status : null, RuleId = moderated ? r.RuleId : null,
-          Explanation = moderated ? r.Explanation : null, Assessor = moderated ? r.Assessor : null,
-          RulesVersion = moderated ? r.RulesVersion : null };
+        {
+            Status = moderated ? r.Status : null,
+            RuleId = moderated ? r.RuleId : null,
+            Explanation = moderated ? r.Explanation : null,
+            Assessor = moderated ? r.Assessor : null,
+            RulesVersion = moderated ? r.RulesVersion : null
+        };
 }

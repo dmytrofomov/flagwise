@@ -10,8 +10,11 @@ public sealed class JobLeaseTests : IAsyncLifetime
     private readonly string _connection = TestPostgres.NewDatabase("leases");
     private readonly AssessmentJob _job = new()
     {
-        PostId = Guid.NewGuid(), ConfigurationId = "config", LeaseToken = Guid.NewGuid(),
-        AvailableAtUtc = DateTime.UtcNow.AddMinutes(5), Attempts = 1
+        PostId = Guid.NewGuid(),
+        ConfigurationId = "config",
+        LeaseToken = Guid.NewGuid(),
+        AvailableAtUtc = DateTime.UtcNow.AddMinutes(5),
+        Attempts = 1
     };
 
     private ModerationDbContext Open() =>
@@ -79,7 +82,11 @@ public sealed class JobLeaseTests : IAsyncLifetime
         // One pooled session that prepares on first use, as the EF connection strings do (ADR 0008).
         var pooled = new NpgsqlConnectionStringBuilder(_connection)
         {
-            Pooling = true, MaxPoolSize = 1, MaxAutoPrepare = 10, AutoPrepareMinUsages = 1, NoResetOnClose = true,
+            Pooling = true,
+            MaxPoolSize = 1,
+            MaxAutoPrepare = 10,
+            AutoPrepareMinUsages = 1,
+            NoResetOnClose = true,
         }.ConnectionString;
         await using var db = new ModerationDbContext(
             new DbContextOptionsBuilder<ModerationDbContext>().UseNpgsql(pooled).Options);

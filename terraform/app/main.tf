@@ -214,31 +214,6 @@ resource "google_compute_address" "broker_internal" {
   address      = var.broker_host_ip
 }
 
-# ---------- Former data disk ----------
-
-# Staging data moved to the disposable data VM (ADR 0010). Terraform forgets the old disk and its
-# snapshot schedule without deleting them; delete the disk and snapshots by hand when no longer needed.
-removed {
-  from = google_compute_disk_resource_policy_attachment.data
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = google_compute_disk.data
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = google_compute_resource_policy.daily_snapshot
-  lifecycle {
-    destroy = false
-  }
-}
-
 # ---------- Data VM ----------
 
 resource "google_compute_instance" "data" {

@@ -229,7 +229,7 @@ resource "google_compute_firewall" "driver" {
   }
 }
 
-# Runs tests/load/stepup.py with the Python already in the image. It has no service account and no
+# Runs a self-contained build of tests/load/flood.cs. It has no service account and no
 # external address. Terraform does not manage its power state: stop it between load tests.
 resource "google_compute_instance" "driver" {
   name                      = "${var.name_prefix}-driver"

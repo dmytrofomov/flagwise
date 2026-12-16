@@ -1,7 +1,7 @@
 using BuildingBlocks.Contracts;
 using Microsoft.EntityFrameworkCore;
-using Wolverine.EntityFrameworkCore;
 using Npgsql;
+using Wolverine.EntityFrameworkCore;
 
 namespace Accounts.Api;
 

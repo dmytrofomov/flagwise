@@ -156,8 +156,13 @@ internal sealed class AssessmentWorker(
 
         var verdict = new CachedAssessment
         {
-            PostId = job.PostId, ConfigurationId = job.ConfigurationId, RulesVersion = ForumRules.Version,
-            Verdict = answer.Verdict, RuleId = answer.RuleId, Explanation = answer.Explanation, Assessor = answer.Assessor,
+            PostId = job.PostId,
+            ConfigurationId = job.ConfigurationId,
+            RulesVersion = ForumRules.Version,
+            Verdict = answer.Verdict,
+            RuleId = answer.RuleId,
+            Explanation = answer.Explanation,
+            Assessor = answer.Assessor,
         };
         db.Assessments.Add(verdict);
         var waiting = await db.Reports.AsNoTracking()

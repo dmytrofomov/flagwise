@@ -1,21 +1,21 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Wolverine;
-using BuildingBlocks.Contracts;
 using System.Net.Http.Json;
 using Accounts.Api;
-using ForumReports.BrokerTests;
+using BuildingBlocks.Contracts;
 using BuildingBlocks.Messaging;
 using BuildingBlocks.Web;
+using ForumReports.BrokerTests;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Moderation.Api;
 using Posts.Api;
 using Reports.Api;
-using Moderation.Api;
+using Wolverine;
 
 namespace ForumReports.Tests;
 
@@ -64,10 +64,8 @@ public sealed class ForumSystem : IAsyncDisposable
     {
         ReportSubmitted submitted => new[] { submitted },
         ReportsSubmitted submitted => new[] { submitted },
-        ReportAssessed assessed => new[] { assessed },
         ReportsAssessed assessed => new[] { assessed },
         UserReportThresholdReached reached => new[] { reached },
-        UserBlocked blocked => new[] { blocked },
         UsersBlocked blocked => new[] { blocked },
         _ => message,
     };
@@ -86,6 +84,9 @@ public sealed class ForumSystem : IAsyncDisposable
 
     public async Task DeliverAsync(object message)
     {
+        // Without this check a test could deliver an event that no service receives, and still pass.
+        if (!ForumTopology.Subscriptions.Values.Any(types => types.Contains(message.GetType())))
+            throw new ArgumentException($"No service subscribes to {message.GetType().Name}.", nameof(message));
         foreach (var (service, types) in ForumTopology.Subscriptions)
         {
             if (!types.Contains(message.GetType())) continue;

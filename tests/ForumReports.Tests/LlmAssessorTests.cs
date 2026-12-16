@@ -94,10 +94,17 @@ public class LlmAssessorTests
             Assert.Contains("does not evaluate R3", answer.Explanation);
     }
 
-    private static IOptions<ModelOptions> Settings(double timeout = 1) => Options.Create(new ModelOptions {
-        BaseUrl = "https://model.example/v1", Model = "fake-model", ApiKey = "test-secret", TimeoutSeconds = timeout });
-    private static HttpResponseMessage Answer(string answer) => new(HttpStatusCode.OK) {
-        Content = JsonContent.Create(new { choices = new[] { new { message = new { content = answer } } } }) };
+    private static IOptions<ModelOptions> Settings(double timeout = 1) => Options.Create(new ModelOptions
+    {
+        BaseUrl = "https://model.example/v1",
+        Model = "fake-model",
+        ApiKey = "test-secret",
+        TimeoutSeconds = timeout
+    });
+    private static HttpResponseMessage Answer(string answer) => new(HttpStatusCode.OK)
+    {
+        Content = JsonContent.Create(new { choices = new[] { new { message = new { content = answer } } } })
+    };
     private sealed class FakeHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => send(request, ct);

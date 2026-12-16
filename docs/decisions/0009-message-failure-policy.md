@@ -7,7 +7,7 @@
 All handler failures used to share one policy: retries after 100 ms and 500 ms, then dead-letter storage. The whole schedule lasted about 0.6 s.
 
 - A PostgreSQL failover, a PgBouncer restart or a full connection pool lasts longer than that. Every message in flight was dead-lettered and waited for manual replay.
-- The [reconciler](../../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) re-announces only pending reports and unanswered thresholds. A lost `UserCreated`, `PostCreated` or `UserBlocked` left a projection permanently stale.
+- The [reconciler](../../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) re-announces only pending reports and unanswered thresholds. A lost `UserCreated`, `PostCreated` or block event left a projection permanently stale.
 - Posts and Reports publish independently. Moderation can receive `ReportSubmitted` before the `PostCreated` it depends on. That ordinary race was handled as a failure.
 
 ## Decision

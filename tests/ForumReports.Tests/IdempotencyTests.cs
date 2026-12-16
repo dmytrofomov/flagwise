@@ -85,7 +85,7 @@ public class IdempotencyTests
         var post = Guid.NewGuid();
         var created = new UserCreated(id);
         var posted = new PostCreated(post, id);
-        var blocked = new UserBlocked(id, DateTime.UtcNow);
+        var blocked = new UsersBlocked([new(id, DateTime.UtcNow)]);
         foreach (var envelope in new object[] { created, posted, blocked })
         {
             await OverlapAsync(() => forum.DeliverAsync(envelope));
@@ -97,7 +97,6 @@ public class IdempotencyTests
         Assert.Equal(1, await forum.WithPostsDbAsync(db => db.BlockedAuthors.CountAsync(u => u.UserId == id)));
         Assert.Equal(1, await forum.WithReportsDbAsync(db => db.BlockedUsers.CountAsync(u => u.UserId == id)));
     }
-
 
     private static async Task OverlapAsync(Func<Task> action)
     {

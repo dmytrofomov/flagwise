@@ -1,10 +1,10 @@
 # ADR 0011 · Autoscaled service VMs on staging
 
-**Accepted.** Private staging runs the four APIs on a managed group of identical VMs behind an internal load balancer. Google Compute Engine adds or removes VMs to hold average CPU near 60%, from one VM to two. With batching, a larger data VM and two service VMs, staging sustains 2300 reports per second for ten minutes inside the gates ([results](../../tests/load/README.md#private-staging-batching-and-a-larger-data-vm)).
+**Accepted.** Private staging runs the four APIs on a managed group of identical VMs behind an internal load balancer. Google Compute Engine adds or removes VMs to hold average CPU near 60%, from one VM to two. With batching, a larger data VM and two service VMs, staging sustains 2300 reports per second for ten minutes inside the gates ([results](../capacity.md)).
 
 ## Context
 
-With PostgreSQL and RabbitMQ on their own hosts ([ADR 0010](0010-staging-data-host.md)), one service VM passed [100 reports per second](../../tests/load/README.md#private-staging-separate-broker-vm) and failed at 130. The service VM was the busiest host. It also ran the load driver, so that run could not separate the two.
+With PostgreSQL and RabbitMQ on their own hosts ([ADR 0010](0010-staging-data-host.md)), one service VM passed [100 reports per second](../capacity.md#how-it-got-there) and failed at 130. The service VM was the busiest host. It also ran the load driver, so that run could not separate the two.
 
 [ADR 0007](0007-horizontal-scaling.md) asks to evaluate managed VM groups before Kubernetes and to keep one combined host until measurements justify a split.
 

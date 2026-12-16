@@ -4,7 +4,7 @@
 
 ## Context
 
-Until December 2026 one `e2-medium` VM ran all seven containers with a persistent data disk and daily snapshots. The [step-up load test](../../tests/load/README.md#step-up-capacity) reached about 30 reports per second before its two shared vCPUs saturated. PostgreSQL and RabbitMQ used roughly half of that CPU.
+Until December 2026 one `e2-medium` VM ran all seven containers with a persistent data disk and daily snapshots. [Load tests](../capacity.md#how-it-got-there) reached about 30 reports per second before its two shared vCPUs saturated. PostgreSQL and RabbitMQ used roughly half of that CPU.
 
 [ADR 0007](0007-horizontal-scaling.md) adds API replicas before autoscaling. Replicas cannot share a host with the only copy of the data: an autoscaler creates and deletes hosts. Staging holds only synthetic users and reports from demos and load tests, so keeping them has no value.
 
@@ -18,7 +18,7 @@ Until December 2026 one `e2-medium` VM ran all seven containers with a persisten
 | Service VM | The four APIs and their migration jobs. Connection strings name the data and broker hosts' internal addresses. The [ADR 0008](0008-connection-pooling.md) split is unchanged: EF through PgBouncer, Wolverine storage and migrations direct |
 | Durability | None. Data is on the boot disks. Replacing the data VM starts empty databases; migrations recreate the schema on the next deploy. Replacing the broker VM loses queued messages; services declare their queues again when they reconnect |
 | Reset | [`reset-data.sh`](../../docker/reset-data/reset-data.sh) is installed on both VMs and run by hand (`terraform output data_reset_command`): queues on the broker VM, then databases on the data VM. There is no schedule |
-| Old data disk | Removed from Terraform state without deletion. The disk and its snapshots stay in the project until deleted by hand |
+| Old data disk | No longer managed by Terraform. The disk and its snapshots stay in the project until deleted by hand |
 
 The reset purges every broker queue, then truncates every table in each service database except `__EFMigrationsHistory` and Wolverine's node, assignment and control tables. Services keep running and keep their leadership, so nothing restarts. Messages that were in flight during the reset are lost, which is acceptable for synthetic data.
 
@@ -32,7 +32,7 @@ With all three on one `e2-standard-2`, staging passed 60 reports per second and 
 
 ### Why the data VM is larger than the others
 
-After submissions, verdicts and blocks were batched, an `e2-standard-2` data VM still reached 100% CPU during ten minutes at 200 reports per second while the three service VMs stayed below 65%. A `t2d-standard-4`, whose vCPUs are whole physical cores, raised the one-minute capacity from 200 to 500 reports per second and moved the limit to the service VMs. The memory settings changed in the same step, so their share is unknown ([results](../../tests/load/README.md#private-staging-batching-and-a-larger-data-vm)).
+After submissions, verdicts and blocks were batched, an `e2-standard-2` data VM still reached 100% CPU during ten minutes at 200 reports per second while the three service VMs stayed below 65%. A `t2d-standard-4`, whose vCPUs are whole physical cores, raised the one-minute capacity from 200 to 500 reports per second and moved the limit to the service VMs. The memory settings changed in the same step, so their share is unknown ([results](../capacity.md#how-it-got-there)).
 
 ## Consequences
 

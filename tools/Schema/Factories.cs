@@ -1,9 +1,9 @@
+using Accounts.Api;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
-using Accounts.Api;
+using Moderation.Api;
 using Posts.Api;
 using Reports.Api;
-using Moderation.Api;
 
 namespace Schema;
 

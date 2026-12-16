@@ -79,19 +79,19 @@ Wolverine retries by [failure kind](decisions/0009-message-failure-policy.md). T
 
 ## Message batches
 
-Reports, verdicts, threshold requests and blocks are handled in batches. `Messaging:Batch:Size` (default 100) and `:WaitMilliseconds` (20) decide when a batch closes. `:Parallel` (24) is how many run at once per instance. After its commit a batch publishes its replies one by one and waits for the broker each time, so too few parallel batches cap throughput while the CPU stays idle. [Measurements](../tests/load/README.md#local-scale-stack) compare the settings.
+Reports, verdicts, threshold requests and blocks are handled in batches. `Messaging:Batch:Size` (default 100) and `:WaitMilliseconds` (20) decide when a batch closes. `:Parallel` (24) is how many run at once per instance. After its commit a batch publishes its replies one by one and waits for the broker each time, so too few parallel batches cap throughput while the CPU stays idle. Fuller batches cost less CPU but answer later at low rates, so staging waits 150 ms ([measurements](capacity.md#why-batches-mattered-most)).
 
 Reports also [groups concurrent submissions](../src/Services/Reports/Reports.Api/Features/SubmitReport/ReportSubmissionStore.cs) into one transaction. There is no timer: requests that arrive while a group is being written form the next one.
 
 Three messages carry up to 100 items each:
 
-| Message | Sent by | Must be known first by | If an older instance receives it |
+| Message | Sent by | Received by | If it is lost |
 | --- | --- | --- | --- |
 | `ReportsSubmitted` | Reports | Moderation | Reports stay pending until the [reconciler](../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) asks again |
 | `ReportsAssessed` | Moderation | Reports | The same |
 | `UsersBlocked` | Accounts | Posts and Reports | Reports recovers by repeating the threshold. A block lost only by Posts needs a replay |
 
-New receivers also accept the older single messages. Reports and Moderation each need the other first, so the first rollout of these messages cannot be rolling: stop submissions, let the queues and pending reports drain, replace all services, then resume. Roll back the same way.
+Services accept only these shared forms of verdicts and blocks. Releases before the shared messages also sent them one by one. To upgrade from or return to such a release, stop submissions, let the queues and pending reports drain, replace all services, then resume. On staging, reset the data instead.
 
 ## Inference and recovery
 
@@ -112,7 +112,7 @@ Before a model, endpoint, prompt, rules or policy switch, pause incoming reports
 
 ## Staging recovery
 
-If a release misses the [load gates](../tests/load/README.md), stop promotion. Withdraw unhealthy instances and limit new submissions at ingress. Return to the last verified fixed capacity and [compatible revisions](../terraform/README.md#roll-back-one-api). The single VM has no automatic admission control. Suspend synthetic traffic there while recovering.
+If a release misses the [load targets](capacity.md#targets), stop promotion. Withdraw unhealthy instances and limit new submissions at ingress. Return to the last verified fixed capacity and [compatible revisions](../terraform/README.md#roll-back-one-api). The APIs have no automatic admission control. Suspend synthetic traffic there while recovering.
 
 For a broker outage, expect readiness to fail while liveness stays healthy. Restore the broker and verify the oldest outbox age returns to zero, pending reports drain and projections agree before resuming traffic.
 

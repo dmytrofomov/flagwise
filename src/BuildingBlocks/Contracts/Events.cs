@@ -22,10 +22,7 @@ public record ReportsSubmitted(ReportSubmitted[] Reports)
 public record ReportAssessed(Guid ReportId, Guid ReportedUserId, string Verdict, string? RuleId,
     string Explanation, string Assessor, string RulesVersion);
 
-/// <summary>
-/// Verdicts that Moderation committed together. Reports still accepts a single <see cref="ReportAssessed"/>, which
-/// older Moderation instances publish and queues may still hold during a rollout.
-/// </summary>
+/// <summary>Verdicts that Moderation committed together.</summary>
 public record ReportsAssessed(ReportAssessed[] Verdicts)
 {
     public const int MaxVerdicts = 100;
@@ -45,7 +42,7 @@ public record UserReportThresholdReached(Guid UserId, int DistinctReporters)
 // Can repeat, always with the original time in whole microseconds.
 public record UserBlocked(Guid UserId, DateTime BlockedAtUtc);
 
-/// <summary>Blocks that Accounts committed together. Posts and Reports still accept a single <see cref="UserBlocked"/>.</summary>
+/// <summary>Blocks that Accounts committed together.</summary>
 public record UsersBlocked(UserBlocked[] Users)
 {
     public const int MaxUsers = 100;

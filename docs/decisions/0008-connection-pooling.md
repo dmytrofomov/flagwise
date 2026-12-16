@@ -10,7 +10,7 @@ The first private staging run on one `e2-medium` VM (December 2026) showed that 
 - About 30 concurrent requests exhausted the rest. Accounts then returned `500` with `53300: remaining connection slots are reserved`.
 - Each replica multiplies its pools, so the limit would fall further as replicas are added.
 
-With connections bounded, the same VM sustained about 30 reports per second in the offline assessor mode before CPU saturated. The [step-up load test](../../tests/load/README.md#step-up-capacity) records the method and numbers.
+With connections bounded, the same VM sustained about 30 reports per second in the offline assessor mode before CPU saturated. [Capacity](../capacity.md#how-it-got-there) lists the later steps.
 
 ## Decision
 
@@ -68,5 +68,5 @@ Any transactional outbox with a durable inbox (MassTransit, NServiceBus or our o
 
 ## Follow-up
 
-- Fixed: the moderation worker logged `Assessment worker failed (InvalidOperationException)` under load because one claim could lease several jobs. The claim now selects its row in a materialized CTE ([step-up results](../../tests/load/README.md#step-up-capacity)).
-- Repeat the step-up test with replicas on separate hosts to find the next bottleneck.
+- Fixed: the moderation worker logged `Assessment worker failed (InvalidOperationException)` under load because one claim could lease several jobs. The claim now selects its row in a materialized CTE.
+- Done: load tests with replicas on separate hosts found CPU, not connections, as the next limit ([capacity](../capacity.md)).
