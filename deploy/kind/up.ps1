@@ -57,6 +57,7 @@ $password = 'forum-local-dev'
 $postgres = @('POSTGRES_USER=forum', "POSTGRES_PASSWORD=$password") + ($services | ForEach-Object { "$($_.ToUpperInvariant())_DB_PASSWORD=$password" })
 Set-Object (@('secret', 'generic', 'postgres') + ($postgres | ForEach-Object { "--from-literal=$_" }))
 Set-Object 'secret', 'generic', 'rabbitmq', '--from-literal=RABBITMQ_DEFAULT_USER=forum', "--from-literal=RABBITMQ_DEFAULT_PASS=$password"
+Set-Object 'secret', 'generic', 'rabbitmq-cookie', "--from-literal=cookie=$password"
 Set-Object 'configmap', 'postgres-init', "--from-file=$root/docker/postgres/init-databases.sh"
 foreach ($service in $services) {
     Set-Object 'secret', 'generic', "flagwise-$service", "--from-literal=db-password=$password", "--from-literal=rabbitmq-password=$password"
@@ -64,7 +65,7 @@ foreach ($service in $services) {
 
 kubectl @kube -n $namespace apply -f "$PSScriptRoot/dependencies.yaml"
 kubectl @kube -n $namespace rollout status statefulset/postgres --timeout 180s
-kubectl @kube -n $namespace rollout status statefulset/rabbitmq --timeout 180s
+kubectl @kube -n $namespace rollout status statefulset/rabbitmq --timeout 300s
 
 # The tag never changes locally, so the image ID tells Kubernetes that a service has new code.
 $revisions = foreach ($service in ($services + 'pgbouncer')) {

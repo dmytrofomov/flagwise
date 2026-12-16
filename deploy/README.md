@@ -4,7 +4,7 @@ The [Helm chart](chart) runs the four services and PgBouncer. PostgreSQL and Rab
 
 ## Run it locally
 
-Install Docker, PowerShell 7, kubectl, [kind](https://kind.sigs.k8s.io/) 0.33 and [Helm](https://helm.sh/). The cluster has three workers that stand in for three zones and needs about 6 GB of memory.
+Install Docker, PowerShell 7, kubectl, [kind](https://kind.sigs.k8s.io/) 0.33 and [Helm](https://helm.sh/). The cluster has three workers that stand in for three zones and needs about 7 GB of memory.
 
 ```powershell
 pwsh -File ./deploy/kind/up.ps1
@@ -23,15 +23,18 @@ The last command deletes the cluster and its data.
 
 ## What the resilience test checks
 
-The [test](../tests/kubernetes/resilience.py) registers users at a steady rate while it disrupts the cluster. Every accepted user must then be able to post, which proves that the event from Accounts reached Posts.
+The [test](../tests/kubernetes/resilience.py) registers users at a steady rate while it disrupts the cluster. Every accepted user must then be able to post, which proves that the event from Accounts reached Posts. Every queue must also be empty again with its consumers back.
 
 | Disruption | Failed requests allowed |
 | --- | --- |
 | Rolling restart of all services and PgBouncer | 0 |
-| Every pod evicted from one node | 0 |
+| Every pod evicted from one node, including a RabbitMQ node | 0 |
 | One Accounts pod killed without a grace period | 10, those in flight |
+| `SIGKILL` for each of the three RabbitMQ nodes in turn | 0 |
 
-It also checks that Reports reaches PgBouncer but cannot reach Accounts. It does not stop PostgreSQL or RabbitMQ, which have one pod each here.
+It also checks that Reports reaches PgBouncer but cannot reach Accounts. It does not stop PostgreSQL, which has one pod here, or two RabbitMQ nodes at once, which would stop the queues.
+
+A cluster created before RabbitMQ had three nodes cannot be updated in place. Delete it and run `up.ps1` again.
 
 ## Use the chart elsewhere
 

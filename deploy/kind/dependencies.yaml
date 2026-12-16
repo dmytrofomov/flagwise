@@ -1,5 +1,5 @@
-# One PostgreSQL and one RabbitMQ for the local cluster only. They are not highly available.
-# up.ps1 creates the two Secrets and the init ConfigMap.
+# PostgreSQL and RabbitMQ for the local cluster only. RabbitMQ has three nodes; PostgreSQL has one and is
+# not highly available. up.ps1 creates the Secrets and the init ConfigMap.
 apiVersion: v1
 kind: Service
 metadata: { name: postgres }
@@ -41,6 +41,7 @@ spec:
     - metadata: { name: data }
       spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
 ---
+# Clients connect here and reach any ready node.
 apiVersion: v1
 kind: Service
 metadata: { name: rabbitmq }
@@ -48,31 +49,113 @@ spec:
   selector: { app: rabbitmq }
   ports: [{ port: 5672 }]
 ---
+# Gives every node a stable DNS name. Nodes must find each other before they are ready.
+apiVersion: v1
+kind: Service
+metadata: { name: rabbitmq-nodes }
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: rabbitmq }
+  ports:
+    - { name: epmd, port: 4369 }
+    - { name: erlang, port: 25672 }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: rabbitmq }
+data:
+  enabled_plugins: "[rabbitmq_management,rabbitmq_peer_discovery_k8s,rabbitmq_prometheus].\n"
+  flagwise.conf: |
+    cluster_formation.peer_discovery_backend = k8s
+    cluster_formation.target_cluster_size_hint = 3
+    # A queue declared while a node was away gets its missing copy later.
+    quorum_queue.continuous_membership_reconciliation.enabled = true
+    quorum_queue.continuous_membership_reconciliation.target_group_size = 3
+---
+# Quorum queues keep working while two of three nodes are up, so maintenance may stop only one.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: rabbitmq }
+spec:
+  maxUnavailable: 1
+  selector: { matchLabels: { app: rabbitmq } }
+---
+# Only the services and the other nodes may connect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: rabbitmq }
+spec:
+  podSelector: { matchLabels: { app: rabbitmq } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { flagwise/role: api } } }]
+      ports: [{ port: 5672 }]
+    - from: [{ podSelector: { matchLabels: { app: rabbitmq } } }]
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata: { name: rabbitmq }
 spec:
-  serviceName: rabbitmq
+  serviceName: rabbitmq-nodes
+  replicas: 3
+  # After a full stop the nodes wait for each other, so they must start together.
+  podManagementPolicy: Parallel
   selector: { matchLabels: { app: rabbitmq } }
   template:
     metadata: { labels: { app: rabbitmq } }
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false # RabbitMQ would read RABBITMQ_* service variables as settings.
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: 120
       securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, fsGroupChangePolicy: OnRootMismatch, seccompProfile: { type: RuntimeDefault } }
+      # Two nodes in one zone would lose the majority together.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { app: rabbitmq } }
+      initContainers:
+        # Erlang accepts the shared cookie only from a file that its owner alone can read.
+        - name: cookie
+          image: rabbitmq:4-management
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "umask 077; cp -f /cookie/cookie /var/lib/rabbitmq/.erlang.cookie; chmod 600 /var/lib/rabbitmq/.erlang.cookie"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
+            - { name: cookie, mountPath: /cookie, readOnly: true }
       containers:
         - name: rabbitmq
           image: rabbitmq:4-management
           imagePullPolicy: IfNotPresent
+          env:
+            - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: RABBITMQ_USE_LONGNAME, value: "true" }
+            - { name: RABBITMQ_NODENAME, value: rabbit@$(POD_NAME).rabbitmq-nodes.flagwise.svc.cluster.local }
           envFrom: [{ secretRef: { name: rabbitmq } }]
           ports: [{ containerPort: 5672 }]
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+          startupProbe:
+            tcpSocket: { port: 5672 }
+            periodSeconds: 2
+            failureThreshold: 90
           readinessProbe:
             tcpSocket: { port: 5672 }
             periodSeconds: 5
+          lifecycle:
+            preStop:
+              # Wait until the queues can spare this node, then move its queue leaders away.
+              exec: { command: ["sh", "-c", "rabbitmq-upgrade await_online_quorum_plus_one -t 60; rabbitmq-upgrade drain"] }
           resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { memory: 1Gi } }
-          volumeMounts: [{ name: data, mountPath: /var/lib/rabbitmq }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/rabbitmq }
+            - { name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins }
+            - { name: config, mountPath: /etc/rabbitmq/conf.d/20-flagwise.conf, subPath: flagwise.conf }
+      volumes:
+        - { name: config, configMap: { name: rabbitmq } }
+        - { name: cookie, secret: { secretName: rabbitmq-cookie } }
   volumeClaimTemplates:
     - metadata: { name: data }
       spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }

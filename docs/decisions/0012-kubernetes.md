@@ -22,7 +22,7 @@ Staging sustains 2300 reports per second, so this change is not about throughput
 | Pods | Non-root user, read-only file system, no capabilities, no Kubernetes API token. The namespace enforces the `restricted` standard |
 | Secrets | One Secret per service. Only PgBouncer reads all four database passwords |
 | Health | Liveness ignores PostgreSQL and RabbitMQ, because a restart cannot repair them. Readiness checks both |
-| State | PostgreSQL and RabbitMQ are not in the chart. The local cluster runs one simple pod of each |
+| State | PostgreSQL and RabbitMQ are not in the chart. The local cluster runs three RabbitMQ nodes and one PostgreSQL pod |
 
 ### Connection budget
 
@@ -31,6 +31,14 @@ Each pod can open eleven direct PostgreSQL connections: ten for Wolverine storag
 ### Stopping PgBouncer
 
 On `SIGTERM`, PgBouncer waits for clients to disconnect. The services kept their connections for longer than the grace period, so Kubernetes cut them, and one request in 2665 failed during a node drain. The services now renew connections every 30 seconds, and PgBouncer has 60 seconds to stop. The [resilience test](../../tests/kubernetes/resilience.py) covers this.
+
+### Three RabbitMQ nodes
+
+Every event queue is a quorum queue, so RabbitMQ stores it on three nodes and confirms a message once two have it. The nodes must run in different zones, unlike the services, because two in one zone would lose the majority together. A node that is asked to stop first waits until the queues can spare it, and a disruption budget lets only one stop at a time.
+
+The manifest uses the official image and its own peer discovery, without an operator. An operator would add automated upgrades and user management; reconsider it for GKE.
+
+While one node is down, its clients reconnect to another. The outbox holds unsent events, and the inbox discards messages that arrive twice.
 
 ## Consequences
 
@@ -43,7 +51,7 @@ On `SIGTERM`, PgBouncer waits for clients to disconnect. The services kept their
 ## Before GKE
 
 1. A managed PostgreSQL with a standby in another zone and tested restores.
-2. Three RabbitMQ nodes in different zones.
+2. The three RabbitMQ nodes on replicated or zonal disks, with upgrades rehearsed.
 3. TLS to both, and secrets from Secret Manager.
 4. Dashboards and alerts.
 5. The load test, plus loss of a node, a zone and the primary database under load.

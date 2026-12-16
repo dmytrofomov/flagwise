@@ -1,4 +1,4 @@
-# Local cluster: images built by up.ps1, single PostgreSQL and RabbitMQ pods from dependencies.yaml.
+# Local cluster: images built by up.ps1, PostgreSQL and RabbitMQ from dependencies.yaml.
 image:
   registry: flagwise-
   pullPolicy: Never

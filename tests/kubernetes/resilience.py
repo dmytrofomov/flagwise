@@ -121,21 +121,68 @@ def rolling_restart():
     wait_ready()
 
 
+def broker_queues():
+    """Empty while the node that answers is starting."""
+    result = kubectl("exec", "rabbitmq-0", "-c", "rabbitmq", "--", "rabbitmqctl", "-q", "list_queues",
+                     "name", "type", "online", "consumers", "messages", "--formatter", "json", check=False)
+    return json.loads(result.stdout) if result.returncode == 0 else []
+
+
+def wait_broker():
+    """Three ready nodes, and every queue back to three online copies."""
+    kubectl("rollout", "status", "statefulset/rabbitmq", "--timeout=300s")
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        queues = [queue for queue in broker_queues() if "quorum" in queue["type"]]
+        if len(queues) == len(APIS) and all(len(queue["online"]) == 3 for queue in queues):
+            return
+        time.sleep(3)
+    raise AssertionError(f"Queues did not return to three copies: {queues}")
+
+
 def drain_node():
-    """Evicts every pod from a node that runs Accounts but neither PostgreSQL nor RabbitMQ."""
-    data = {json.loads(kubectl("get", "pod", f"{name}-0", "-o", "json").stdout)["spec"]["nodeName"]
-            for name in ("postgres", "rabbitmq")}
-    nodes = {pod["spec"]["nodeName"] for pod in pods("accounts")} - data
-    if not nodes:
-        # Both Accounts pods share nodes with the data pods; any free worker still has other pods.
-        nodes = {"flagwise-worker", "flagwise-worker2", "flagwise-worker3"} - data
-    node = sorted(nodes)[0]
+    """Evicts every pod, including a RabbitMQ node, from a worker that does not run PostgreSQL."""
+    data = json.loads(kubectl("get", "pod", "postgres-0", "-o", "json").stdout)["spec"]["nodeName"]
+    node = next(n for n in ("flagwise-worker", "flagwise-worker2", "flagwise-worker3") if n != data)
     try:
-        kubectl("drain", node, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=180s",
-                "--pod-selector=app.kubernetes.io/part-of=flagwise")
+        kubectl("drain", node, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=240s",
+                "--pod-selector=app!=postgres")
         wait_ready()
     finally:
         kubectl("uncordon", node)
+    wait_broker()
+
+
+def kill_broker_nodes():
+    """SIGKILL for each RabbitMQ process in turn, so every queue loses its leader at least once."""
+    for index in range(3):
+        name = f"rabbitmq-{index}"
+
+        def restarts():
+            pod = json.loads(kubectl("get", "pod", name, "-o", "json").stdout)
+            return pod["spec"]["nodeName"], pod["status"]["containerStatuses"][0]["restartCount"]
+
+        node, before = restarts()
+        # From the worker: deleting the pod would let RabbitMQ close connections and hand over its queues.
+        # Each worker runs one RabbitMQ node, so the process name is enough.
+        subprocess.run(["docker", "exec", node, "pkill", "-KILL", "beam.smp"], check=True, timeout=30)
+        deadline = time.monotonic() + 60
+        while restarts()[1] == before:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{name} did not restart after SIGKILL")
+            time.sleep(1)
+        wait_broker()
+
+
+def check_queues_empty():
+    """Every service must resume consuming, not only Posts."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        queues = [queue for queue in broker_queues() if "quorum" in queue["type"]]
+        if all(queue["consumers"] >= 2 and queue["messages"] == 0 for queue in queues):
+            return
+        time.sleep(2)
+    raise AssertionError(f"Queues are not consumed: {queues}")
 
 
 def kill_pod():
@@ -149,6 +196,7 @@ def run(name, disrupt, max_failed):
     with Traffic() as traffic:
         disrupt()
     check_delivery(traffic.accepted)
+    check_queues_empty()
     print(f"{name}: {len(traffic.accepted)} accepted, all delivered, {len(traffic.failed)} failed "
           f"{sorted(set(traffic.failed))}, {time.monotonic() - started:.0f} s", flush=True)
     if len(traffic.failed) > max_failed:
@@ -157,9 +205,11 @@ def run(name, disrupt, max_failed):
 
 if __name__ == "__main__":
     wait_ready()
+    wait_broker()
     check_isolation()
     print("network isolation: Reports reaches PgBouncer and cannot reach Accounts", flush=True)
     run("rolling restart of everything", rolling_restart, 0)
     run("node drain", drain_node, 0)
     run("killed pod", kill_pod, 10)
+    run("every RabbitMQ node killed in turn", kill_broker_nodes, 0)
     sys.exit(0)
