@@ -28,7 +28,7 @@ This leaves the data services and volumes in place. Verify writes with the [demo
 
 EF connections go through PgBouncer in transaction mode. Wolverine storage (`ConnectionStrings__Durability`) and `migrate` jobs connect to PostgreSQL directly ([ADR 0008](decisions/0008-connection-pooling.md)). Never route those through PgBouncer: Wolverine holds session advisory locks.
 
-Inspect connections by application name. Expect `<service>-ef` from PgBouncer, `<service>-durability` and one `wolverine-advisory-lock:…` per service process.
+Inspect connections by application name. Expect `<service>-ef` from PgBouncer, `<service>-durability` and one `wolverine-advisory-lock:â€¦` per service process.
 
 ```sh
 docker compose exec postgres psql -U forum -d postgres -c "SELECT usename, application_name, count(*) FROM pg_stat_activity GROUP BY 1, 2 ORDER BY 1, 2"
@@ -75,23 +75,27 @@ SELECT count(*) AS pending_sends FROM wolverine.wolverine_outgoing_envelopes;
 SELECT count(*) AS failed_handlers FROM wolverine.wolverine_dead_letters;
 ```
 
-Wolverine retries by [failure kind](decisions/0009-message-failure-policy.md). Transient database faults retry for about 45 minutes, a missing projection record for about 13 minutes, an unclassified failure twice. A rejected message is stored at once. Override the delays with `Messaging__Retry__Transient__0` and similar settings. Restore connectivity or fix the handler before replaying a message. Check the business outcome first. Reports may already have re-announced an unanswered threshold or stale report. Restrict access to stored envelopes because they can contain user text. Avoid copying message bodies into logs or tickets.
+Check the [retry schedule by failure kind](decisions/0009-message-failure-policy.md#decision) before intervening. Restore connectivity or fix the handler before replaying a message. Check the business outcome first. Reports may already have re-announced an unanswered threshold or stale report. Restrict access to stored envelopes because they can contain user text. Avoid copying message bodies into logs or tickets.
 
 ## Message batches
 
 Reports, verdicts, threshold requests and blocks are handled in batches. `Messaging:Batch:Size` (default 100) and `:WaitMilliseconds` (20) decide when a batch closes. `:Parallel` (24) is how many run at once per instance. After its commit a batch publishes its replies one by one and waits for the broker each time, so too few parallel batches cap throughput while the CPU stays idle. Fuller batches cost less CPU but answer later at low rates, so staging waits 150 ms ([measurements](capacity.md#why-batches-mattered-most)).
 
-Reports also [groups concurrent submissions](../src/Services/Reports/Reports.Api/Features/SubmitReport/ReportSubmissionStore.cs) into one transaction. There is no timer: requests that arrive while a group is being written form the next one.
+Reports [groups concurrent submissions](../src/Services/Reports/Reports.Api/Features/SubmitReport/ReportSubmissionStore.cs) into one transaction. Requests arriving while all workers are busy form the next group without a timer.
 
-Three messages carry up to 100 items each:
+Each of these envelopes carries up to 100 items.
 
 | Message | Sent by | Received by | If it is lost |
 | --- | --- | --- | --- |
-| `ReportsSubmitted` | Reports | Moderation | Reports stay pending until the [reconciler](../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) asks again |
+| `AssessmentsRequested` | Reports | Moderation | Reports stay pending until the [reconciler](../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) asks again |
 | `ReportsAssessed` | Moderation | Reports | The same |
 | `UsersBlocked` | Accounts | Posts and Reports | Reports recovers by repeating the threshold. A block lost only by Posts needs a replay |
 
-Services accept only these shared forms of verdicts and blocks. Releases before the shared messages also sent them one by one. To upgrade from or return to such a release, stop submissions, let the queues and pending reports drain, replace all services, then resume. On staging, reset the data instead.
+### Changing message formats
+
+`AssessmentsRequested` replaces both `ReportSubmitted` and `ReportsSubmitted`. Both normal submission and reconciliation send the same format. Reporter IDs and reasons stay in Reports. The local deferred message also changed.
+
+For an upgrade or rollback across this boundary, pause submissions and let the existing release finish pending reports, jobs, outboxes, queues and deferred inbox work. Resolve old dead letters with the matching release before replay. Stop both Reports and Moderation, replace them together and resume after readiness succeeds. A mixed rollout or single-service rollback across this change is incompatible. For older releases with individual verdicts or blocks, coordinate all four services.
 
 ## Inference and recovery
 
@@ -110,9 +114,15 @@ GROUP BY "ConfigurationId";
 
 Before a model, endpoint, prompt, rules or policy switch, pause incoming reports and drain both the broker queue and `Jobs`. A startup check rejects pending jobs from another configuration. Restore the original image and settings to finish them. Credentials and timeouts can rotate independently. Pin model snapshots because the fingerprint cannot detect a provider changing a moving alias.
 
+## Submission capacity
+
+Each Reports process accepts up to `Reporting:QueueCapacity` waiting items (default 1024) in each of the read and write queues. Active batches of up to 100 are additional. `Reporting:ReadWorkers` defaults to 2 and `Reporting:WriteWorkers` to 4, each in the range 1â€“64. A full queue rejects the request before insertion with HTTP 503. Wait at least the advertised second before retrying and spread retries in time. On shutdown the queues stop accepting new items and drain within the host shutdown budget.
+
+Reports validates positive thresholds, reason limits, queue capacity and retry intervals at startup. A remote assessor requires an absolute HTTP(S) base URL and a nonempty model name. The model timeout must be a positive timer interval.
+
 ## Staging recovery
 
-If a release misses the [load targets](capacity.md#targets), stop promotion. Withdraw unhealthy instances and limit new submissions at ingress. Return to the last verified fixed capacity and [compatible revisions](../terraform/README.md#roll-back-one-api). The APIs have no automatic admission control. Suspend synthetic traffic there while recovering.
+If a release misses the [load targets](capacity.md#targets), stop promotion. Withdraw unhealthy instances and limit new submissions at ingress. Return to the last verified fixed capacity and [compatible revisions](../terraform/README.md#roll-back-one-api). Suspend synthetic traffic there while recovering.
 
 For a broker outage, expect readiness to fail while liveness stays healthy. Restore the broker and verify the oldest outbox age returns to zero, pending reports drain and projections agree before resuming traffic.
 
@@ -122,13 +132,15 @@ Private staging keeps no backups ([ADR 0010](decisions/0010-staging-data-host.md
 
 Export is disabled by default. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to a trusted OTLP/gRPC collector reachable from the containers and recreate the APIs. Use TLS outside an isolated network. The stack does not provision a collector. Services use the names `flagwise.accounts`, `flagwise.posts`, `flagwise.reports` and `flagwise.moderation`.
 
-Run [the demo](../demo.ps1) and inspect the fifth accepted report. Follow `report.submit`, the Wolverine handler for `ReportsSubmitted`, `moderation.reply`, `assessment.apply` and `account.block`. A cache miss adds `moderation.assess` to one participating report trace. Outbox rows and RabbitMQ headers carry W3C `traceparent`. Reconciliation may start a new trace.
+Run [the demo](../demo.ps1) and inspect the fifth accepted report. Follow `report.submit`, the Wolverine handler for `AssessmentsRequested`, `moderation.reply`, `assessment.apply` and `account.block`. A cache miss adds `moderation.assess` to one participating report trace. Outbox rows and RabbitMQ headers carry W3C `traceparent`. Reconciliation may start a new trace.
 
 | Instrument | Interpretation |
 | --- | --- |
 | `outbox.oldest.age` | Oldest outstanding Wolverine envelope in seconds, sampled every 15 s. Zero means empty. Use the maximum across replicas sharing a store. |
 | `wolverine.messages.sent`, `wolverine.execution.failure`, `wolverine.dead_letter_queue` | Transport activity, failed executions and isolated messages. A send alone does not establish consumer success. |
 | `reports.redrives` | Committed retries by `kind` (submission or threshold) |
+| `reports.queue.depth`, `reports.queue.wait`, `reports.queue.rejected` | Waiting items, wait seconds for started work and refusals by `stage` (read or write) |
+| `reports.batch.size`, `reports.batch.duration` | Items and elapsed seconds per batch by stage, including fallback time |
 | `moderation.duration` | Assessor call seconds by `mode` (offline or provider) and `outcome` (success, failure or cancelled), excluding retry scheduling |
 | `moderation.failures`, `moderation.retries`, `moderation.cache_hits` | Failed calls, reclaimed attempts and cache reuse |
 | `reports.pending.age` | Age in seconds of the oldest pending report at reconciliation time |

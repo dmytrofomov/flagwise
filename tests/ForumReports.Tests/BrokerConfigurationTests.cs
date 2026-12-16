@@ -57,12 +57,13 @@ public class BrokerConfigurationTests
 
         Assert.Equal(defaults.Username, Value(compose, "POSTGRES_USER"));
         Assert.Equal(defaults.Password, Value(compose, "POSTGRES_PASSWORD"));
-        // ci.yml starts PostgreSQL in both jobs; every copy must match.
-        Assert.All(Values(ci, "POSTGRES_USER"), value => Assert.Equal(defaults.Username, value));
-        Assert.All(Values(ci, "POSTGRES_PASSWORD"), value => Assert.Equal(defaults.Password, value));
-        Assert.Equal(2, Values(ci, "POSTGRES_USER").Length);
+        // The broker job reuses the service definition from the main job.
+        Assert.Contains("postgres: &postgres", ci.Select(line => line.Trim()));
+        Assert.Contains("postgres: *postgres", ci.Select(line => line.Trim()));
+        Assert.Equal(defaults.Username, Value(ci, "POSTGRES_USER"));
+        Assert.Equal(defaults.Password, Value(ci, "POSTGRES_PASSWORD"));
         Assert.Contains($"- \"127.0.0.1:{defaults.Port}:5432\"", compose.Select(line => line.Trim()));
-        Assert.Equal(2, ci.Count(line => line.Trim() == $"- {defaults.Port}:5432"));
+        Assert.Contains($"- {defaults.Port}:5432", ci.Select(line => line.Trim()));
     }
 
     [Fact]
@@ -76,11 +77,7 @@ public class BrokerConfigurationTests
         Assert.NotEqual(first.QueuePrefix, second.QueuePrefix);
     }
 
-    private static string Value(string[] lines, string key) => Values(lines, key).Single();
-
-    private static string[] Values(string[] lines, string key) =>
+    private static string Value(string[] lines, string key) =>
         lines.Select(line => line.Trim())
-            .Where(line => line.StartsWith(key + ":", StringComparison.Ordinal))
-            .Select(line => line[(key.Length + 1)..].Trim())
-            .ToArray();
+            .Single(line => line.StartsWith(key + ":", StringComparison.Ordinal))[(key.Length + 1)..].Trim();
 }

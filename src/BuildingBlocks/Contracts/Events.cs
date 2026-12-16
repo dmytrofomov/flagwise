@@ -1,22 +1,19 @@
+using System.Text.Json.Serialization;
+
 namespace BuildingBlocks.Contracts;
 
 public record UserCreated(Guid UserId);
 
 public record PostCreated(Guid PostId, Guid AuthorId,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Content = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Content = null);
 
-public record ReportSubmitted(Guid ReportId, Guid ReporterId, Guid ReportedUserId, Guid PostId, string Reason,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireModeration = false)
-{
-    /// <summary>The submitting trace. Moderation handles reports in batches, where the envelope's own trace is lost.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string? TraceParent { get; init; }
-}
+/// <summary>Only pending reports cross this boundary. Reporter identity and reason stay in Reports.</summary>
+public record AssessmentRequest(Guid ReportId, Guid ReportedUserId, Guid PostId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TraceParent = null);
 
-/// <summary>Reports that were stored together. The reconciler still announces a stale report alone.</summary>
-public record ReportsSubmitted(ReportSubmitted[] Reports)
+public record AssessmentsRequested(AssessmentRequest[] Requests)
 {
-    public const int MaxReports = 100;
+    public const int MaxRequests = 100;
 }
 
 public record ReportAssessed(Guid ReportId, Guid ReportedUserId, string Verdict, string? RuleId,
@@ -35,7 +32,7 @@ public record ReportsAssessed(ReportAssessed[] Verdicts)
 public record UserReportThresholdReached(Guid UserId, int DistinctReporters)
 {
     /// <summary>Accounts handles thresholds in batches, where the envelope's own trace is lost.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TraceParent { get; init; }
 }
 

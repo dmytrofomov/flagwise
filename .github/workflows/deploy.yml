@@ -77,13 +77,10 @@ jobs:
           digest="$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/pgbouncer.json")"
           echo "$digest" > pgbouncer.txt
           echo "TF_VAR_pgbouncer_digest=$digest" >> "$GITHUB_ENV"
-          # The same build, under the name the root Compose file uses for the candidate check.
-          docker build -q -t flagwise-pgbouncer:local docker/pgbouncer
 
       - name: Build once or select an existing digest
         run: |
           set -euo pipefail
-          gcloud auth configure-docker "$TF_VAR_region-docker.pkg.dev" --quiet
           changes=()
           for api in Accounts Posts Reports Moderation; do
             name="${api,,}"
@@ -113,6 +110,8 @@ jobs:
           export COMPOSE_FILE=docker-compose.yml:release.compose.json
           trap 'docker compose down -v' EXIT
           docker compose up --no-build -d
+          pooler="$(docker compose ps -q pgbouncer)"
+          test "$(docker inspect --format '{{.Config.Image}}' "$pooler")" = "$REGISTRY/pgbouncer@$TF_VAR_pgbouncer_digest"
           docker compose ps -q accounts posts reports moderation | xargs -r docker inspect --format '{{.Config.Image}}' |
             python3 terraform/release.py verify "$REGISTRY"
           pwsh -NoProfile -File ./demo.ps1
@@ -129,9 +128,11 @@ jobs:
       - name: Deploy over IAP and verify running images
         run: |
           set -euo pipefail
-          group="$(terraform -chdir=terraform/app output -raw service_group_name)"
-          data_vm="$(terraform -chdir=terraform/app output -raw data_vm_name)"
-          broker_vm="$(terraform -chdir=terraform/app output -raw broker_vm_name)"
+          tf_output() { terraform -chdir=terraform/app output -raw "$1"; }
+          ports=(5101 5102 5103 5104)
+          group="$(tf_output service_group_name)"
+          data_vm="$(tf_output data_vm_name)"
+          broker_vm="$(tf_output broker_vm_name)"
           location=(--zone "$TF_VAR_zone" --project "$TF_VAR_project_id")
           ssh_to() {
             gcloud compute ssh "$1" "${location[@]}" --tunnel-through-iap --quiet --command "$2"
@@ -159,26 +160,36 @@ jobs:
             ssh_to "$host" 'sudo google_metadata_script_runner startup'
             ssh_to "$host" 'sudo docker compose -f /opt/forum-reports/docker-compose.yml ps -q accounts posts reports moderation | xargs -r sudo docker inspect --format "{{.Config.Image}}"' |
               python3 terraform/release.py verify "$REGISTRY"
-            ssh_to "$host" "for port in 5101 5102 5103 5104; do curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:\$port/health/ready || exit 1; done"
+            ssh_to "$host" "for port in ${ports[*]}; do curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:\$port/health/ready || exit 1; done"
           done
           # Every API must also be in the load balancer's rotation.
           for service in accounts posts reports moderation; do
             for attempt in {1..30}; do
-              health="$(gcloud compute backend-services get-health "$group-$service" --region "$TF_VAR_region" --project "$TF_VAR_project_id" --format 'value(status.healthStatus[].healthState)')"
-              if grep -q HEALTHY <<<"$health" && ! grep -q UNHEALTHY <<<"$health"; then break; fi
+              health="$(gcloud compute backend-services get-health "$group-$service" --region "$TF_VAR_region" --project "$TF_VAR_project_id" --format=json)"
+              if python3 terraform/release.py health "${vms[@]}" <<<"$health"; then break; fi
               if [ "$attempt" = 30 ]; then echo "$service is not healthy behind the load balancer: $health" >&2; exit 1; fi
               sleep 5
             done
           done
+          # Only the load driver can reach the private forwarding address. Preserve its power state.
+          driver="$(tf_output driver_vm_name)"
+          api="$(tf_output api_host)"
+          driver_state="$(gcloud compute instances describe "$driver" "${location[@]}" --format='value(status)')"
+          if [[ "$driver_state" == RUNNING ]]; then
+            wait_for_ssh "$driver"
+            ssh_to "$driver" "for port in ${ports[*]}; do curl -fsS --retry 5 --retry-all-errors --max-time 5 http://$api:\$port/health/ready || exit 1; done"
+          else
+            echo "::warning::Load driver is $driver_state. Skipped the private address smoke test."
+          fi
           vm="${vms[0]}"
           pids=()
           trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
-          for port in 5101 5102 5103 5104; do
+          for port in "${ports[@]}"; do
             gcloud compute start-iap-tunnel "$vm" "$port" "${location[@]}" \
               --local-host-port="127.0.0.1:$port" --quiet &
             pids+=("$!")
           done
-          for port in 5101 5102 5103 5104; do
+          for port in "${ports[@]}"; do
             for probe in startup live ready; do
               curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 5 "http://127.0.0.1:$port/health/$probe"
             done

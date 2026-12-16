@@ -17,7 +17,16 @@ internal static class SubmitReport
             return Results.Unauthorized();
         }
 
-        var result = await reports.SubmitAsync(reporterId, request.PostId, request.Reason, ct);
+        SubmitReportResult result;
+        try
+        {
+            result = await reports.SubmitAsync(reporterId, request.PostId, request.Reason, ct);
+        }
+        catch (SubmissionUnavailableException)
+        {
+            http.Response.Headers.RetryAfter = "1";
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
         return result.Status switch
         {
             SubmitReportStatus.ReporterUnknown => Results.Unauthorized(),
@@ -26,7 +35,7 @@ internal static class SubmitReport
             SubmitReportStatus.Duplicate =>
                 Results.Conflict(new { error = "you have already reported this user", existingReportId = result.ExistingReportId }),
             SubmitReportStatus.InvalidReason =>
-                Results.BadRequest(new { error = "reason is required (max 500 characters)" }),
+                Results.BadRequest(new { error = $"reason is required (max {options.Value.MaxReasonLength} characters)" }),
             SubmitReportStatus.PostNotFound =>
                 Results.NotFound(new { error = "post not found" }),
             SubmitReportStatus.SelfReport =>

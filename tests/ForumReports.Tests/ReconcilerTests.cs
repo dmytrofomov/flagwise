@@ -9,6 +9,33 @@ public class ReconcilerTests
 {
     private static readonly DateTime LongAgo = DateTime.UtcNow.AddMinutes(-10);
 
+    [Fact]
+    public async Task Never_retried_report_precedes_a_full_batch_of_older_recently_retried_reports()
+    {
+        await using var forum = new ForumSystem(true);
+        var id = Guid.NewGuid();
+        await forum.WithReportsDbAsync(async db =>
+        {
+            for (var i = 0; i <= 50; i++)
+                db.Reports.Add(new Report
+                {
+                    Id = i == 50 ? id : Guid.NewGuid(),
+                    ReporterId = Guid.NewGuid(),
+                    ReportedUserId = Guid.NewGuid(),
+                    PostId = Guid.NewGuid(),
+                    Reason = "spam",
+                    Status = ReportStatus.Pending,
+                    CreatedAtUtc = LongAgo.AddSeconds(i),
+                    LastSubmittedAtUtc = i == 50 ? null : LongAgo.AddMinutes(5)
+                });
+            return await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(50, await forum.ReconcileAsync());
+        Assert.True(await forum.WithReportsDbAsync(db => db.Reports.AnyAsync(r => r.Id == id && r.LastSubmittedAtUtc != null)));
+        Assert.Equal(1, await forum.ReconcileAsync());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -51,10 +78,10 @@ public class ReconcilerTests
 
         Assert.Equal(new[] { 0, 1 }, counts.Order());
         await ForumSystem.EventuallyAsync(() => Task.FromResult(pending
-            ? forum.Published<ReportSubmitted>().Any()
+            ? forum.Published<AssessmentRequest>().Any()
             : forum.Published<UserReportThresholdReached>().Any()));
         await forum.WaitUntilQuietAsync();
-        if (pending) Assert.Single(forum.Published<ReportSubmitted>());
+        if (pending) Assert.Single(forum.Published<AssessmentRequest>());
         else Assert.Single(forum.Published<UserReportThresholdReached>());
     }
 
@@ -65,7 +92,7 @@ public class ReconcilerTests
         var author = await forum.CreateUserAsync();
         var post = await forum.CreatePostAsync(author, ModerationTests.Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
-        // The report exists, but its ReportSubmitted never reached Moderation.
+        // The report exists, but its AssessmentRequest never reached Moderation.
         await AddPendingReportAsync(forum, Guid.NewGuid(), author, post, LongAgo);
 
         Assert.Equal(1, await forum.ReconcileAsync());
@@ -85,7 +112,7 @@ public class ReconcilerTests
         var reportId = Guid.NewGuid();
         var reporter = Guid.NewGuid();
         // Moderation assesses the report, but Reports does not have it yet, so the verdict is lost.
-        var submitted = new ReportSubmitted(reportId, reporter, author, post, "spam", RequireModeration: true);
+        var submitted = new AssessmentsRequested([new(reportId, author, post)]);
         await forum.DeliverAsync(submitted);
         await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Any()));
         await forum.WaitUntilQuietAsync();
@@ -105,7 +132,7 @@ public class ReconcilerTests
         await AddPendingReportAsync(forum, Guid.NewGuid(), author, Guid.NewGuid(), DateTime.UtcNow);
 
         Assert.Equal(0, await forum.ReconcileAsync());
-        Assert.Empty(forum.Published<ReportSubmitted>());
+        Assert.Empty(forum.Published<AssessmentRequest>());
     }
 
     [Fact]

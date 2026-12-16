@@ -9,12 +9,13 @@ locals {
   mq_tag        = "${var.name_prefix}-mq"
   data_ports    = ["5432", "6432"]
   broker_ports  = ["5672"]
-  service_ports = ["5101", "5102", "5103", "5104"]
+  service_ports = sort(values(local.api_ports))
   # Only IAP TCP forwarding reaches the VMs from outside.
   iap_range = "35.235.240.0/20"
 
   compose = length(var.image_digests) == 0 ? "" : templatefile("${path.module}/docker-compose.gcp.yml.tftpl", {
     registry                   = local.registry
+    api_ports                  = local.api_ports
     image_digests              = var.image_digests
     data_host                  = var.data_host_ip
     broker_host                = var.broker_host_ip

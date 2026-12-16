@@ -23,19 +23,41 @@ def images(registry, manifest):
     return {name: f"{registry}/{name}@{digest}" for name, digest in manifest.items()}
 
 
-def compose(refs):
-    return {"services": {name + suffix: {"image": ref, "pull_policy": "missing"}
-                         for name, ref in refs.items() for suffix in ("", "-migrate")}}
+def compose(refs, pgbouncer):
+    services = {name + suffix: {"image": ref, "pull_policy": "missing"}
+                for name, ref in refs.items() for suffix in ("", "-migrate")}
+    services["pgbouncer"] = {"image": pgbouncer, "pull_policy": "missing"}
+    return {"services": services}
+
+
+def healthy_backends(backends, expected):
+    """Match the exact stable MIG membership across all get-health results."""
+    if not expected or not backends:
+        return False
+    actual = []
+    for backend in backends:
+        rows = (backend.get("status") or {}).get("healthStatus")
+        if not rows:
+            return False
+        for row in rows:
+            if row.get("healthState") != "HEALTHY" or not row.get("instance"):
+                return False
+            actual.append(row["instance"].rsplit("/", 1)[-1])
+    return sorted(actual) == sorted(expected)
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "health":
+        sys.exit(0 if healthy_backends(json.load(sys.stdin), sys.argv[2:]) else 1)
     command, registry, *updates = sys.argv[1:]
     if command == "prepare":
         previous = json.loads(Path("previous.json").read_text())
         changes = dict(item.split("=", 1) for item in updates)
         manifest = release(previous, changes)
         Path("release.json").write_text(json.dumps(manifest, indent=2))
-        Path("release.compose.json").write_text(json.dumps(compose(images(registry, manifest))))
+        digest = Path("pgbouncer.txt").read_text().strip()
+        candidate = compose(images(registry, manifest), f"{registry}/pgbouncer@{digest}")
+        Path("release.compose.json").write_text(json.dumps(candidate))
     elif command == "verify":
         manifest = json.loads(Path("release.json").read_text())
         expected = sorted(images(registry, manifest).values())
@@ -43,4 +65,4 @@ if __name__ == "__main__":
         if running != expected:
             raise SystemExit(f"Running image mismatch. Expected {expected}, found {running}")
     else:
-        raise SystemExit("Expected prepare or verify")
+        raise SystemExit("Expected prepare, verify or health")

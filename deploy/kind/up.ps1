@@ -67,9 +67,10 @@ kubectl @kube -n $namespace rollout status statefulset/postgres --timeout 180s
 kubectl @kube -n $namespace rollout status statefulset/rabbitmq --timeout 180s
 
 # The tag never changes locally, so the image ID tells Kubernetes that a service has new code.
-$revisions = foreach ($service in $services) {
+$revisions = foreach ($service in ($services + 'pgbouncer')) {
+    $key = if ($service -eq 'pgbouncer') { 'pgbouncer' } else { "services.$service" }
     '--set-string'
-    "services.$service.revision=$(docker images --quiet --no-trunc "flagwise-${service}:kind")"
+    "$key.revision=$(docker image inspect --format '{{.Id}}' "flagwise-${service}:kind")"
 }
 helm upgrade --install flagwise "$root/deploy/chart" --kube-context kind-flagwise --namespace $namespace `
     --values "$PSScriptRoot/values.yaml" @revisions --wait --timeout 6m

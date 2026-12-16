@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <Using Include="Reports.Core" />
+    <InternalsVisibleTo Include="ForumReports.Tests" />
     <ProjectReference Include="..\Reports.Core\Reports.Core.csproj" />
     <ProjectReference Include="..\..\..\BuildingBlocks\BuildingBlocks.csproj" />
   </ItemGroup>

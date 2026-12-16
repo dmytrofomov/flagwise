@@ -14,7 +14,7 @@ public sealed class RememberPost(ModerationDbContext db)
 }
 
 /// <summary>A report that reached Moderation before its post. It leaves its batch and retries alone (ADR 0009).</summary>
-public sealed record AssessReportLater(ReportSubmitted Request);
+public sealed record AssessReportLater(AssessmentRequest Request);
 
 public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, AssessmentConfiguration configuration)
 {
@@ -22,24 +22,15 @@ public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, 
     private static readonly System.Diagnostics.Metrics.Counter<long> CacheHits =
         ForumTelemetry.Meter.CreateCounter<long>("moderation.cache_hits");
 
-    public async Task HandleAsync(ReportsSubmitted[] messages, CancellationToken ct)
+    public async Task HandleAsync(AssessmentsRequested[] messages, CancellationToken ct)
     {
-        var (_, rejected) = await RegisterAsync([.. messages.SelectMany(m => m.Reports)], deferEarly: true, ct);
-        var requests = rejected.Select(r => r.Request).ToHashSet();
-        DeadLetter(messages.Where(m => m.Reports.Any(requests.Contains)));
-    }
+        var (_, rejected) = await RegisterAsync(messages.SelectMany(m => m.Requests), deferEarly: true, ct);
+        if (rejected.Count == 0) return;
 
-    public async Task HandleAsync(ReportSubmitted[] requests, CancellationToken ct)
-    {
-        var (_, rejected) = await RegisterAsync(requests, deferEarly: true, ct);
-        DeadLetter(rejected.Select(r => r.Request));
-    }
-
-    // The accepted reports are committed, so only messages with a rejected one leave for dead-letter storage.
-    private static void DeadLetter(IEnumerable<object> messages)
-    {
-        var rejected = messages.ToArray();
-        if (rejected.Length > 0) throw ApplyItemException.DeadLetterAndAckOthers(rejected);
+        // Accepted items have committed. Replay of a mixed envelope is idempotent.
+        var conflicts = rejected.Select(r => r.Request).ToHashSet();
+        throw ApplyItemException.DeadLetterAndAckOthers(
+            messages.Where(m => m.Requests.Any(conflicts.Contains)).ToArray<object>());
     }
 
     public async Task HandleAsync(AssessReportLater request, CancellationToken ct)
@@ -49,19 +40,28 @@ public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, 
         if (rejected.Count > 0) throw new MessageRejectedException(rejected[0].Reason);
     }
 
-    private async Task<(List<ReportSubmitted> Early, List<(ReportSubmitted Request, string Reason)> Rejected)> RegisterAsync(
-        ReportSubmitted[] requests, bool deferEarly, CancellationToken ct)
+    private async Task<(List<AssessmentRequest> Early, List<(AssessmentRequest Request, string Reason)> Rejected)> RegisterAsync(
+        IEnumerable<AssessmentRequest> requests, bool deferEarly, CancellationToken ct)
     {
-        var early = new List<ReportSubmitted>();
-        var rejected = new List<(ReportSubmitted, string)>();
-        requests = [.. requests.Where(r => r.RequireModeration).DistinctBy(r => r.ReportId)];
-        if (requests.Length == 0) return (early, rejected);
+        var early = new List<AssessmentRequest>();
+        var rejected = new List<(AssessmentRequest, string)>();
+        var accepted = new List<AssessmentRequest>();
+        foreach (var group in requests.GroupBy(r => r.ReportId))
+        {
+            var first = group.First();
+            // The reconciler may submit the same binding with a different trace.
+            if (group.Any(r => r.PostId != first.PostId || r.ReportedUserId != first.ReportedUserId))
+                rejected.AddRange(group.Select(r => (r, "Conflicting report bindings")));
+            else
+                accepted.Add(first);
+        }
+        if (accepted.Count == 0) return (early, rejected);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var posts = await db.LockPostsAsync([.. requests.Select(r => r.PostId).Distinct()], ct);
+        var posts = await db.LockPostsAsync([.. accepted.Select(r => r.PostId).Distinct()], ct);
 
         // Read after the post locks: another delivery of the same report has committed by now.
-        var reportIds = requests.Select(r => r.ReportId).ToArray();
+        var reportIds = accepted.Select(r => r.ReportId).ToArray();
         var reports = await db.Reports.AsNoTracking().Where(r => reportIds.Contains(r.ReportId)).ToDictionaryAsync(r => r.ReportId, ct);
         var postIds = posts.Keys.ToArray();
         var verdicts = await db.Assessments.AsNoTracking().Where(a => postIds.Contains(a.PostId))
@@ -70,7 +70,7 @@ public sealed class AssessReports(IDbContextOutbox<ModerationDbContext> outbox, 
         var added = new List<AssessedReport>();
         var jobs = new HashSet<Guid>();
         var replies = new List<ReportAssessed>();
-        foreach (var request in requests)
+        foreach (var request in accepted)
         {
             if (!posts.TryGetValue(request.PostId, out var post))
             {

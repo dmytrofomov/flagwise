@@ -44,6 +44,18 @@ public class ReplicaStartupTests
             builder.Services.AddMessaging<TDb>(builder.Configuration, connection, service);
             using var setup = builder.Build();
             await setup.Services.MigrateAsync<TDb>();
+            if (service is "reports" or "moderation")
+            {
+                await using var replica = new Replica<TMarker>(connection, service);
+                var settings = service == "reports"
+                    ? new[] { "Reporting:BlockThreshold", "Reporting:RedriveIntervalSeconds", "Reporting:QueueCapacity" }
+                    : new[] { "Moderation:Model:TimeoutSeconds", "Moderation:Model:BaseUrl" };
+                foreach (var key in settings)
+                {
+                    await using var invalid = replica.WithWebHostBuilder(b => b.UseSetting(key, "0"));
+                    Assert.Throws<Microsoft.Extensions.Options.OptionsValidationException>(() => invalid.CreateClient());
+                }
+            }
             await StartPairAsync<TMarker>(connection, service, expectReady: true);
             Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync());
         }

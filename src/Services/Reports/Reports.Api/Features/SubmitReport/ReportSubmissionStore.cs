@@ -7,7 +7,7 @@ using Wolverine.EntityFrameworkCore;
 namespace Reports.Api;
 
 /// <summary>Reads and stores concurrent submissions in groups: one query, one transaction and one message per group.</summary>
-internal sealed class ReportSubmissionStore : IReportSubmissionStore
+internal sealed class ReportSubmissionStore : IReportSubmissionStore, IHostedService
 {
     private sealed record Submission(Report Report, string? TraceParent);
 
@@ -19,10 +19,16 @@ internal sealed class ReportSubmissionStore : IReportSubmissionStore
     public ReportSubmissionStore(IServiceScopeFactory scopes, IOptions<ReportingOptions> options)
     {
         _scopes = scopes;
-        _blockThreshold = options.Value.BlockThreshold;
-        _reads = new(workers: 2, ReportsSubmitted.MaxReports, ReadAsync);
-        _writes = new(workers: 4, ReportsSubmitted.MaxReports, WriteAsync);
+        var settings = options.Value;
+        _blockThreshold = settings.BlockThreshold;
+        _reads = new("read", settings.QueueCapacity, settings.ReadWorkers, AssessmentsRequested.MaxRequests, ReadAsync);
+        _writes = new("write", settings.QueueCapacity, settings.WriteWorkers, AssessmentsRequested.MaxRequests, WriteAsync);
     }
+
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public Task StopAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(_reads.StopAsync(), _writes.StopAsync()).WaitAsync(cancellationToken);
 
     public Task<SubmissionFacts?> LoadFactsAsync(Guid reporterId, Guid postId, CancellationToken ct) =>
         _reads.RunAsync((reporterId, postId), ct);
@@ -35,9 +41,12 @@ internal sealed class ReportSubmissionStore : IReportSubmissionStore
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ReportsDbContext>();
         var facts = new SubmissionFacts?[requests.Length];
-        foreach (var row in await db.LoadSubmissionFactsAsync(
-            [.. requests.Select(r => r.ReporterId)], [.. requests.Select(r => r.PostId)], CancellationToken.None))
+        var rows = await db.LoadSubmissionFactsAsync(
+            [.. requests.Select(r => r.ReporterId)], [.. requests.Select(r => r.PostId)], CancellationToken.None);
+        foreach (var row in rows)
+        {
             if (row.Known) facts[row.Position - 1] = new(row.Blocked, row.AuthorId, row.ExistingReportId);
+        }
         return facts;
     }
 
@@ -57,8 +66,10 @@ internal sealed class ReportSubmissionStore : IReportSubmissionStore
             var stored = submissions.Where(s => created.Contains(s.Report.Id)).ToArray();
             await outbox.CountValidReportsAsync(
                 [.. stored.Where(s => s.Report.Status == ReportStatus.Valid).Select(s => s.Report.ReportedUserId)], _blockThreshold, ct);
-            if (stored.Length > 0)
-                await outbox.PublishAsync(new ReportsSubmitted([.. stored.Select(s => Announce(s.Report, s.TraceParent))]));
+            var pending = stored.Where(s => s.Report.Status == ReportStatus.Pending)
+                .Select(s => new AssessmentRequest(s.Report.Id, s.Report.ReportedUserId, s.Report.PostId, s.TraceParent))
+                .ToArray();
+            if (pending.Length > 0) await outbox.PublishAsync(new AssessmentsRequested(pending));
             await outbox.SaveChangesAndFlushMessagesAsync(ct);
         }
 
@@ -74,10 +85,4 @@ internal sealed class ReportSubmissionStore : IReportSubmissionStore
         }
         return results;
     }
-
-    private static ReportSubmitted Announce(Report report, string? traceParent) =>
-        new(report.Id, report.ReporterId, report.ReportedUserId, report.PostId, report.Reason, report.Status == ReportStatus.Pending)
-        {
-            TraceParent = traceParent,
-        };
 }

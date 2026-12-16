@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     # The service suite uses isolated PostgreSQL databases and Wolverine local queues.
     services:
-      postgres:
+      postgres: &postgres
         image: postgres:18
         env:
           POSTGRES_USER: forum
@@ -57,16 +57,7 @@ jobs:
         options: >-
           --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
           --health-interval 5s --health-timeout 5s --health-retries 20
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: forum
-          POSTGRES_PASSWORD: forum-local-dev
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U forum -d postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 20
+      postgres: *postgres
     env:
       RabbitMq__Host: 127.0.0.1
       RabbitMq__User: forum
@@ -119,6 +110,13 @@ jobs:
           if helm template flagwise deploy/chart --values deploy/kind/values.yaml \
             --set serviceDefaults.replicas.max=4 2> error.txt; then exit 1; fi
           grep "connection budget exceeded" error.txt
+      - name: Check that a local PgBouncer image change updates the pod template
+        run: |
+          for revision in first second; do
+            helm template flagwise deploy/chart --values deploy/kind/values.yaml \
+              --show-only templates/pgbouncer.yaml --set-string pgbouncer.revision="$revision" |
+              grep -F "flagwise/revision: \"$revision\""
+          done
       - name: Install on a local cluster
         shell: pwsh
         run: ./deploy/kind/up.ps1

@@ -8,8 +8,10 @@ var connection = builder.Configuration.GetConnectionString("Db")
     ?? "Host=localhost;Database=reports;Username=reports;Password=forum-local-dev";
 builder.Services.AddMessaging<ReportsDbContext>(builder.Configuration, connection, "reports",
     typeof(RememberPost), typeof(RememberBlockedUser), typeof(RememberUser), typeof(ApplyAssessments));
-builder.Services.Configure<ReportingOptions>(builder.Configuration.GetSection("Reporting"));
-builder.Services.AddSingleton<IReportSubmissionStore, ReportSubmissionStore>();
+builder.Services.AddOptions<ReportingOptions>().BindConfiguration("Reporting").ValidateDataAnnotations().ValidateOnStart();
+builder.Services.AddSingleton<ReportSubmissionStore>();
+builder.Services.AddSingleton<IReportSubmissionStore>(sp => sp.GetRequiredService<ReportSubmissionStore>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ReportSubmissionStore>());
 builder.Services.AddScoped(sp =>
 {
     var policy = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ReportingOptions>>().Value;

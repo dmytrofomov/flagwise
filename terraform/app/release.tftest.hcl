@@ -33,6 +33,22 @@ run "staging" {
   }
 
   assert {
+    condition = alltrue([
+      for name, port in local.api_ports :
+      one(yamldecode(local.compose).services[name].ports) == "${port}:8080" &&
+      yamldecode(local.compose).services[name].depends_on["${name}-migrate"].condition == "service_completed_successfully" &&
+      alltrue([
+        for connection in [
+          yamldecode(local.compose).services[name].environment.ConnectionStrings__Db,
+          yamldecode(local.compose).services[name].environment.ConnectionStrings__Durability,
+          yamldecode(local.compose).services["${name}-migrate"].environment.ConnectionStrings__Db
+        ] : strcontains(connection, "Database=${name};Username=${name};Password=$${${upper(name)}_DB_PASSWORD}")
+      ])
+    ])
+    error_message = "Each API must expose its own port, wait for its migration and use its own database credentials."
+  }
+
+  assert {
     condition     = length(setintersection(keys(yamldecode(local.compose).services), ["postgres", "pgbouncer", "rabbitmq"])) == 0
     error_message = "The service VM runs no data containers (ADR 0010)."
   }

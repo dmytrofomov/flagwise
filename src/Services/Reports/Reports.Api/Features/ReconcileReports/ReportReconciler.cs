@@ -30,12 +30,12 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var retries = 0;
+        var requests = new List<AssessmentRequest>();
         var pending = db.Reports.Where(r => r.Status == ReportStatus.Pending &&
             (r.LastSubmittedAtUtc ?? r.CreatedAtUtc) < DateTime.UtcNow.AddSeconds(-_options.RedriveAfterSeconds));
-        var reports = await pending.OrderBy(r => r.CreatedAtUtc).ThenBy(r => r.Id)
+        var reports = await pending.OrderBy(r => r.LastSubmittedAtUtc ?? r.CreatedAtUtc).ThenBy(r => r.Id)
             .Take(BatchSize)
-            .Select(r => new { r.Id, r.LastSubmittedAtUtc, r.ReporterId, r.ReportedUserId, r.PostId, r.Reason })
+            .Select(r => new { r.Id, r.LastSubmittedAtUtc, r.ReportedUserId, r.PostId })
             .ToListAsync(ct);
 
         // Recheck eligibility and the observed timestamp after any concurrent row lock.
@@ -44,14 +44,12 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
             var claimed = await pending
                 .Where(r => r.Id == report.Id && r.LastSubmittedAtUtc == report.LastSubmittedAtUtc)
                 .ExecuteUpdateAsync(s => s.SetProperty(r => r.LastSubmittedAtUtc, _ => ReportsDbContext.ClockUtc()), ct);
-            if (claimed == 0) continue;
-
-            await outbox.PublishAsync(new ReportSubmitted(
-                report.Id, report.ReporterId, report.ReportedUserId, report.PostId, report.Reason, RequireModeration: true));
-            retries++;
+            if (claimed != 0) requests.Add(new(report.Id, report.ReportedUserId, report.PostId));
         }
+        foreach (var batch in requests.Chunk(AssessmentsRequested.MaxRequests))
+            await outbox.PublishAsync(new AssessmentsRequested(batch));
 
-        var submissions = retries;
+        var thresholds = 0;
         var unanswered = db.ReportedUserCounters.Where(c => c.DistinctReporters >= _options.BlockThreshold
             && (c.ThresholdAnnouncedAtUtc == null ||
                 c.ThresholdAnnouncedAtUtc < DateTime.UtcNow.AddSeconds(-_options.RedriveAfterSeconds))
@@ -68,15 +66,16 @@ public sealed class ReportReconciler(IDbContextOutbox<ReportsDbContext> outbox, 
             if (claimed == 0) continue;
 
             await outbox.PublishAsync(new UserReportThresholdReached(counter.UserId, counter.DistinctReporters));
-            retries++;
+            thresholds++;
         }
 
+        var retries = requests.Count + thresholds;
         if (retries > 0)
         {
             await outbox.SaveChangesAndFlushMessagesAsync(ct);
-            Redrives.Add(submissions, new KeyValuePair<string, object?>("kind", "submission"));
-            Redrives.Add(retries - submissions, new KeyValuePair<string, object?>("kind", "threshold"));
-            logger.LogWarning("Re-announced {Submissions} submissions and {Thresholds} thresholds", submissions, retries - submissions);
+            Redrives.Add(requests.Count, new KeyValuePair<string, object?>("kind", "submission"));
+            Redrives.Add(thresholds, new KeyValuePair<string, object?>("kind", "threshold"));
+            logger.LogWarning("Re-announced {Submissions} submissions and {Thresholds} thresholds", requests.Count, thresholds);
         }
         return retries;
     }

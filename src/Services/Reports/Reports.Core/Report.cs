@@ -17,7 +17,7 @@ public class Report
     public DateTime CreatedAtUtc { get; set; }
     public string Status { get; set; } = ReportStatus.Valid;
 
-    /// <summary>Last time ReportSubmitted was re-announced for a report that is still pending.</summary>
+    /// <summary>Last time an assessment was requested again for this pending report.</summary>
     public DateTime? LastSubmittedAtUtc { get; set; }
     public string? RuleId { get; set; }
     public string? Explanation { get; set; }

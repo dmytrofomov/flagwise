@@ -13,6 +13,52 @@ public class ModerationTests
 {
     public const string Flood = "https://example.org https://example.org https://example.org";
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Conflicts_are_isolated_regardless_of_delivery_order(bool reverse)
+    {
+        await using var forum = new ForumSystem(true);
+        var author = await forum.CreateUserAsync();
+        var post = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        await forum.DeliverAsync(new PostCreated(post, author, Flood));
+        await forum.DeliverAsync(new PostCreated(other, author, Flood));
+        var request = new AssessmentRequest(Guid.NewGuid(), author, post);
+        AssessmentsRequested[] requests = [new([request]), new([request with { PostId = other }])];
+        if (reverse) Array.Reverse(requests);
+        var error = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToModerationAsync(requests));
+        Assert.Equal(2, error.PoisonItems.Count());
+        Assert.False(await forum.WithModerationDbAsync(db => db.Reports.AnyAsync()));
+
+        var clean = Guid.NewGuid();
+        await forum.WithReportsDbAsync(async db =>
+        {
+            foreach (var id in new[] { request.ReportId, clean })
+                db.Reports.Add(new Reports.Core.Report
+                {
+                    Id = id,
+                    ReporterId = Guid.NewGuid(),
+                    ReportedUserId = author,
+                    PostId = post,
+                    Reason = "reason",
+                    Status = "pending",
+                    CreatedAtUtc = DateTime.UtcNow
+                });
+            return await db.SaveChangesAsync();
+        });
+        var verdict = new ReportAssessed(request.ReportId, author, "valid", "R1", "test", "fake", "1");
+        ReportsAssessed[] messages = [new([verdict]), new([verdict with { Verdict = "rejected" }]),
+            new([verdict with { ReportId = clean }])];
+        if (reverse) Array.Reverse(messages);
+        var rejected = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToReportsAsync(messages));
+        Assert.Equal(2, rejected.PoisonItems.Count());
+        Assert.Equal(1, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
+        Assert.True(await forum.WithReportsDbAsync(db => db.Reports.AnyAsync(r => r.Id == request.ReportId && r.Status == "pending")));
+        foreach (var conflict in new[] { verdict with { ReportedUserId = Guid.NewGuid() }, verdict with { ReportId = clean, Verdict = "rejected" } })
+            await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToReportsAsync(new[] { new ReportsAssessed([conflict]) }));
+    }
+
     [Fact]
     public async Task Rejected_reports_use_up_pair_but_only_five_valid_reporters_block()
     {
@@ -48,6 +94,8 @@ public class ModerationTests
         await forum.ReportAsync(reporters[5], bad);
         await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(author)).DistinctReporters == 6);
         var summary = await forum.GetReportSummaryAsync(author);
+        var requested = forum.Published<AssessmentsRequested>().SelectMany(batch => batch.Requests).ToArray();
+        Assert.Equal(summary.Reports.Select(r => r.Id).Order(), requested.Select(r => r.ReportId).Order());
         Assert.All(summary.Reports.Where(r => r.Status == "valid"), r =>
         {
             Assert.Equal("R1", r.RuleId);
@@ -96,13 +144,13 @@ public class ModerationTests
         Guid[] posts = [await forum.CreatePostAsync(author, Flood), await forum.CreatePostAsync(author, "A calm answer.")];
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(async db => await db.Posts.CountAsync() == 2));
         var reports = Enumerable.Range(0, 6).Select(i =>
-            new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, posts[i % 2], "reason", true)
+            new AssessmentRequest(Guid.NewGuid(), author, posts[i % 2])
             {
                 TraceParent = $"00-{Guid.NewGuid():N}-00000000000000{i + 10}-01",
             }).ToArray();
 
-        await forum.DeliverAsync(new ReportsSubmitted(reports));
-        await forum.DeliverAsync(new ReportsSubmitted(reports));
+        await forum.DeliverAsync(new AssessmentsRequested(reports));
+        await forum.DeliverAsync(new AssessmentsRequested(reports));
 
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(async db => await db.Reports.CountAsync() == 6));
         var stored = await forum.WithModerationDbAsync(db => db.Reports.AsNoTracking().ToDictionaryAsync(r => r.ReportId));
@@ -117,8 +165,8 @@ public class ModerationTests
         var author = await forum.CreateUserAsync();
         var post = await forum.CreatePostAsync(author, Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
-        var events = Enumerable.Range(0, 5).Select(_ => new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true)).ToArray();
-        await Task.WhenAll(events.Concat(events).Select(e => Task.Run(() => forum.DeliverAsync(e))));
+        var events = Enumerable.Range(0, 5).Select(_ => new AssessmentRequest(Guid.NewGuid(), author, post)).ToArray();
+        await Task.WhenAll(events.Concat(events).Select(e => Task.Run(() => forum.DeliverAsync(new AssessmentsRequested([e])))));
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Assessments.AnyAsync()));
         Assert.Equal(1, assessor.Calls);
         Assert.Equal(1, await forum.WithModerationDbAsync(db => db.Assessments.CountAsync()));
@@ -127,7 +175,7 @@ public class ModerationTests
         var initial = forum.Published<ReportAssessed>().Count();
         Assert.InRange(initial, 5, 10);
         foreach (var e in events)
-            await forum.DeliverAsync(e);
+            await forum.DeliverAsync(new AssessmentsRequested([e]));
         await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Count() >= initial + 5));
         var answers = forum.Published<ReportAssessed>().ToList();
         Assert.Equal(initial + 5, answers.Count);
@@ -146,11 +194,11 @@ public class ModerationTests
         await forum.ReportAsync(reporter, post);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
         var report = await forum.WithReportsDbAsync(db => db.Reports.SingleAsync());
-        var e = new ReportSubmitted(report.Id, reporter, author, post, "reason", true);
+        var e = new AssessmentRequest(report.Id, author, post);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db =>
             db.Jobs.AnyAsync(j => j.Attempts > 0 && j.LeaseToken == null)));
         for (var i = 0; i < 3; i++)
-            await forum.DeliverAsync(e);
+            await forum.DeliverAsync(new AssessmentsRequested([e]));
         Assert.Equal(1, await forum.WithModerationDbAsync(db => db.Jobs.CountAsync()));
         Assert.Equal("pending", (await forum.GetReportSummaryAsync(author)).Reports.Single().Status);
         Assert.Equal(0, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
@@ -165,13 +213,14 @@ public class ModerationTests
         var author = await forum.CreateUserAsync();
         var post = await forum.CreatePostAsync(author, Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
-        var early = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, Guid.NewGuid(), "reason", true);
+        var early = new AssessmentRequest(Guid.NewGuid(), author, Guid.NewGuid());
         var missing = await Assert.ThrowsAsync<ProjectionNotReadyException>(() =>
             forum.DeliverToModerationAsync(new AssessReportLater(early)));
         Assert.Equal("moderation.posts", missing.Projection);
-        var mismatch = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), post, "reason", true);
+        var mismatch = new AssessmentRequest(Guid.NewGuid(), Guid.NewGuid(), post);
         await Assert.ThrowsAsync<MessageRejectedException>(() => forum.DeliverToModerationAsync(new AssessReportLater(mismatch)));
-        Assert.Equal(mismatch, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(mismatch))).PoisonItems));
+        var message = new AssessmentsRequested([mismatch]);
+        Assert.Same(message, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(message))).PoisonItems));
         var verdict = new ReportsAssessed([new(Guid.NewGuid(), author, "unknown", null, "why", "fake", "1")]);
         Assert.Same(verdict, Assert.Single((await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverAsync(verdict))).PoisonItems));
         Assert.Empty(forum.Published<ReportAssessed>());
@@ -184,9 +233,9 @@ public class ModerationTests
         await using var forum = new ForumSystem(true);
         var author = await forum.CreateUserAsync();
         var post = Guid.NewGuid();
-        var report = new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true);
+        var report = new AssessmentRequest(Guid.NewGuid(), author, post);
 
-        await forum.DeliverAsync(report);
+        await forum.DeliverAsync(new AssessmentsRequested([report]));
         Assert.Equal(0, await forum.WithModerationDbAsync(db => db.Reports.CountAsync()));
 
         // No redelivery: the report waits in the durable inbox and retries by itself.
@@ -204,15 +253,16 @@ public class ModerationTests
         var post = await forum.CreatePostAsync(author, Flood);
         await ForumSystem.EventuallyAsync(() => forum.WithModerationDbAsync(db => db.Posts.AnyAsync(p => p.PostId == post)));
         var latePost = Guid.NewGuid();
-        ReportSubmitted For(Guid postId, Guid reported) => new(Guid.NewGuid(), Guid.NewGuid(), reported, postId, "reason", true);
+        AssessmentRequest For(Guid postId, Guid reported) => new(Guid.NewGuid(), reported, postId);
         var good = For(post, author);
         var early = For(latePost, author);
         var mismatch = For(post, Guid.NewGuid());
 
-        var partial = await Assert.ThrowsAsync<ApplyItemException>(() =>
-            forum.DeliverToModerationAsync(new[] { good, early, mismatch, good }));
+        var poisoned = new AssessmentsRequested([mismatch]);
+        AssessmentsRequested[] messages = [new([good, early]), poisoned, new([good])];
+        var partial = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToModerationAsync(messages));
 
-        Assert.Equal(mismatch, Assert.Single(partial.PoisonItems));
+        Assert.Same(poisoned, Assert.Single(partial.PoisonItems));
         Assert.Equal(NonPoisonItems.AckAll, partial.Disposition);
         await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Any(a => a.ReportId == good.ReportId)));
         await forum.DeliverAsync(new PostCreated(latePost, author, Flood));
@@ -228,8 +278,8 @@ public class ModerationTests
         var post = Guid.NewGuid();
         await forum.DeliverAsync(new PostCreated(post, author, Flood));
         var reports = Enumerable.Range(0, 250)
-            .Select(_ => new ReportSubmitted(Guid.NewGuid(), Guid.NewGuid(), author, post, "reason", true)).ToArray();
-        await forum.DeliverToModerationAsync(reports);
+            .Select(_ => new AssessmentRequest(Guid.NewGuid(), author, post)).ToArray();
+        await forum.DeliverToModerationAsync(reports.Chunk(AssessmentsRequested.MaxRequests).Select(batch => new AssessmentsRequested(batch)).ToArray());
         await ForumSystem.EventuallyAsync(() => Task.FromResult(forum.Published<ReportAssessed>().Count() == 250));
         Assert.Equal([50, 100, 100], forum.Published<ReportsAssessed>().Select(m => m.Verdicts.Length).Order());
         Assert.Equal(reports.Select(r => r.ReportId).Order(), forum.Published<ReportAssessed>().Select(v => v.ReportId).Order());
@@ -265,10 +315,10 @@ public class ModerationTests
         var author = await forum.CreateUserAsync();
         var post = Guid.NewGuid();
         await forum.DeliverAsync(new PostCreated(post, author, Flood));
-        ReportSubmitted Submission(Guid reported) => new(Guid.NewGuid(), Guid.NewGuid(), reported, post, "reason", true);
+        AssessmentRequest Submission(Guid reported) => new(Guid.NewGuid(), reported, post);
         var good = new[] { Submission(author), Submission(author), Submission(author) };
-        var mixed = new ReportsSubmitted([good[0], Submission(Guid.NewGuid()), good[1]]);
-        var clean = new ReportsSubmitted([good[2], good[0]]);
+        var mixed = new AssessmentsRequested([good[0], Submission(Guid.NewGuid()), good[1]]);
+        var clean = new AssessmentsRequested([good[2], good[0]]);
 
         var partial = await Assert.ThrowsAsync<ApplyItemException>(() => forum.DeliverToModerationAsync(new[] { mixed, clean }));
 
@@ -332,6 +382,7 @@ public class ModerationTests
         await forum.WaitUntilQuietAsync();
         Assert.Equal(1, (await forum.GetReportSummaryAsync(author)).DistinctReporters);
         Assert.Equal(0, assessor.Calls);
+        Assert.Empty(forum.Published<AssessmentsRequested>());
         var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
         var report = new Reports.Core.Report
         {
@@ -348,8 +399,6 @@ public class ModerationTests
         };
         Assert.Equal("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"reporterId\":\"00000000-0000-0000-0000-000000000001\",\"reportedUserId\":\"00000000-0000-0000-0000-000000000001\",\"postId\":\"00000000-0000-0000-0000-000000000001\",\"reason\":\"reason\",\"createdAtUtc\":\"2026-01-01T00:00:00Z\"}",
             JsonSerializer.Serialize(Reports.Api.ReportResponse.From(report), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-        Assert.Equal($"{{\"ReportId\":\"{id}\",\"ReporterId\":\"{id}\",\"ReportedUserId\":\"{id}\",\"PostId\":\"{id}\",\"Reason\":\"reason\"}}",
-            System.Text.Json.JsonSerializer.Serialize(new ReportSubmitted(id, id, id, id, "reason")));
         await forum.WithReportsDbAsync(async db => { db.Reports.Add(report); return await db.SaveChangesAsync(); });
         using var request = new HttpRequestMessage(HttpMethod.Get, $"/users/{id}/reports");
         request.Headers.Add("X-Role", "Support");

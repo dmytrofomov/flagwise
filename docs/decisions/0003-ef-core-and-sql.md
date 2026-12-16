@@ -1,4 +1,4 @@
-# ADR 0003 · Persistence and event delivery
+# ADR 0003 Â· Persistence and event delivery
 
 **Accepted.** EF Core owns operational state. Wolverine owns message durability in the service's `wolverine` schema. A state change and its outgoing events must commit together, even when RabbitMQ is unavailable.
 
@@ -17,7 +17,7 @@ Keep parameterized SQL with quoted identifiers in the owning DbContext or persis
 | Operation | Required behavior |
 | --- | --- |
 | Projection or job insert | `ON CONFLICT DO NOTHING` preserves the conflict target, existing lease and retry schedule. |
-| [Count a reporter](../../src/Services/Reports/Reports.Api/ReportCounting.cs) | Both submission and delayed assessment use one `ON CONFLICT DO UPDATE ... RETURNING` increment. Enqueue the initial threshold event only on equality. |
+| [Count a reporter](../../src/Services/Reports/Reports.Api/ReportCounting.cs) | Both submission and delayed assessment use one `ON CONFLICT DO UPDATE ... RETURNING` increment. Enqueue the initial threshold event only when the [batch increment](../../src/Services/Reports/Reports.Api/Persistence/Counters.cs) crosses the threshold, including a jump past it. |
 | [Claim work](../../src/Services/Moderation/Moderation.Api/Persistence/AssessmentJobs.cs) | `FOR UPDATE SKIP LOCKED` lets workers claim different jobs. Registration and completion lock the same post with `FOR UPDATE` so late reports receive a reply. |
 | Retry or complete | Match the configuration and unexpired token. Retry uses database time. Completion checks `clock_timestamp()` after lock waits because transaction time can be stale. A zero-row delete produces no verdict or reply. |
 

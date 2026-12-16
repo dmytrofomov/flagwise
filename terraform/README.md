@@ -51,19 +51,21 @@ Use a billing-enabled project, [gcloud](https://cloud.google.com/sdk/docs/instal
 
 Dispatch **Deploy to Google Cloud** on `main`. Select `all` for the first release. For later releases, select the API to rebuild. A run applies the full Terraform configuration, so review unrelated configuration changes before dispatch. Runs are serialized.
 
+Check [message compatibility](../docs/operations.md#changing-message-formats) before choosing a single-service release or rollback.
+
 1. Read the previous digest map from state. Bootstrap Artifact Registry if needed. Build and push [PgBouncer](../docker/pgbouncer) and only the selected services. Save `previous.json`, `release.json` and `pgbouncer.txt` in the `staging-revisions` artifact. The APIs reach PostgreSQL through PgBouncer for EF and directly for Wolverine storage and migrations ([ADR 0008](../docs/decisions/0008-connection-pooling.md)).
-2. Run the exact images and matching migration jobs in a disposable Compose project. Verify running revisions, [the report-to-block flow](../demo.ps1), broker recovery and [database restore](../tests/deployment/recovery.py).
-3. Apply the saved plan, which also starts stopped data and broker VMs. Run their startup over IAP. Wait for the group to replace its VMs, then compare the running image references and check readiness on each one and behind the load balancer. Repeat the synthetic flow over IAP on one VM. It creates persistent synthetic records.
+2. Run the promoted PgBouncer and API digests with matching migration jobs in a disposable Compose project. Verify running revisions, [the report-to-block flow](../demo.ps1), broker recovery and [database restore](../tests/deployment/recovery.py).
+3. Apply the saved plan, which also starts stopped data and broker VMs. Run their startup over IAP. Wait for the group to stabilize, then verify image references and readiness on every VM. Each backend must report exactly those VMs healthy. A running load driver probes all four private forwarding ports. The workflow warns and skips this probe when the driver is stopped. Repeat the synthetic flow over IAP on one VM. It creates persistent synthetic records.
 
 A Terraform output describes desired state. A failed post-deployment check requires investigation before another release. On first provisioning, verify reboot recovery separately by repeating the checks after a controlled VM restart.
 
 ### Roll back one API
 
-Check [schema and event compatibility](../docs/operations.md#upgrade-a-database). Find the last verified digest for that service in a successful run's `release.json`. Dispatch the same workflow with that service and its full `sha256:…` digest. The workflow skips the build and repeats verification. Keep other services pinned. This does not undo migrations, data writes or infrastructure changes. If incompatible, deploy a forward fix.
+Check [schema and event compatibility](../docs/operations.md#upgrade-a-database). Find the last verified digest for that service in a successful run's `release.json`. Dispatch the same workflow with that service and its full `sha256:â€¦` digest. The workflow skips the build and repeats verification. Keep other services pinned. This does not undo migrations, data writes or infrastructure changes. If incompatible, deploy a forward fix.
 
 ## Use it
 
-Use the generated IAP commands to forward local ports 5101–5104. Replace `SERVICE_VM` with a current VM name.
+Use the generated IAP commands to forward local ports 5101â€“5104. Replace `SERVICE_VM` with a current VM name.
 
 ```
 cd terraform/app
@@ -71,7 +73,7 @@ terraform output list_service_vms_command
 terraform output iap_tunnel_commands
 ```
 
-Run each tunnel for ports 5101–5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the broker VM, `forum-reports-mq`. Forward it through SSH instead, replacing the project and zone as needed.
+Run each tunnel for ports 5101â€“5104 in its own terminal. Then run `./demo.ps1` from the repository root against an isolated demo deployment. The RabbitMQ management UI binds to loopback on the broker VM, `forum-reports-mq`. Forward it through SSH instead, replacing the project and zone as needed.
 
 ```sh
 gcloud compute ssh forum-reports-mq --project PROJECT_ID --zone europe-central2-a --tunnel-through-iap -- -N -L 127.0.0.1:15672:127.0.0.1:15672

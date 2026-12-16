@@ -32,11 +32,11 @@ public sealed class ForumSystem : IAsyncDisposable
     private ServiceFactory<ModerationApiMarker> _moderation;
     private int _userNumber;
 
-    public ForumSystem(bool requireModeration = false, IPostAssessor? assessor = null)
+    public ForumSystem(bool requireModeration = false, IPostAssessor? assessor = null, Action<ReportingOptions>? reporting = null)
     {
         _accounts = new(this, _databases[0]);
         _posts = new(this, _databases[1]);
-        _reports = new(this, _databases[2], requireModeration);
+        _reports = new(this, _databases[2], requireModeration, reporting: reporting);
         _moderation = new(this, _databases[3], requireModeration, assessor);
 
         // CreateClient starts each host, which also subscribes it to the broker.
@@ -62,8 +62,7 @@ public sealed class ForumSystem : IAsyncDisposable
     // These arrive in batches; a direct delivery is a batch of one.
     private static object Batched(object message) => message switch
     {
-        ReportSubmitted submitted => new[] { submitted },
-        ReportsSubmitted submitted => new[] { submitted },
+        AssessmentsRequested submitted => new[] { submitted },
         ReportsAssessed assessed => new[] { assessed },
         UserReportThresholdReached reached => new[] { reached },
         UsersBlocked blocked => new[] { blocked },
@@ -104,8 +103,8 @@ public sealed class ForumSystem : IAsyncDisposable
             try
             {
                 forum._published.Enqueue(message);
-                if (message is ReportsSubmitted submitted)
-                    foreach (var report in submitted.Reports) forum._published.Enqueue(report);
+                if (message is AssessmentsRequested submitted)
+                    foreach (var report in submitted.Requests) forum._published.Enqueue(report);
                 if (message is UsersBlocked blocked)
                     foreach (var user in blocked.Users) forum._published.Enqueue(user);
                 if (message is ReportsAssessed assessed)
@@ -266,7 +265,8 @@ public sealed class ForumSystem : IAsyncDisposable
         return await query(scope.ServiceProvider.GetRequiredService<TDb>());
     }
 
-    private sealed class ServiceFactory<TMarker>(ForumSystem forum, string connectionString, bool requireModeration = false, IPostAssessor? assessor = null)
+    private sealed class ServiceFactory<TMarker>(ForumSystem forum, string connectionString, bool requireModeration = false,
+        IPostAssessor? assessor = null, Action<ReportingOptions>? reporting = null)
         : WebApplicationFactory<TMarker> where TMarker : class
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -286,6 +286,7 @@ public sealed class ForumSystem : IAsyncDisposable
             builder.ConfigureTestServices(services =>
             {
                 services.AddSingleton(forum);
+                if (reporting is not null) services.PostConfigure(reporting);
                 services.ConfigureWolverine(opts =>
                 {
                     opts.AutoBuildMessageStorageOnStartup = JasperFx.AutoCreate.CreateOrUpdate;

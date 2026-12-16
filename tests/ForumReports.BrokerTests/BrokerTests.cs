@@ -26,6 +26,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
     private readonly RabbitMqOptions _options = BrokerTestSettings.Create();
     private readonly string _accounts = TestPostgres.NewDatabase("broker_accounts");
     private readonly string _reports = TestPostgres.NewDatabase("broker_reports");
+    private string? _moderation;
     private readonly List<IHost> _hosts = [];
     private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(45));
     private CancellationToken Ct => _deadline.Token;
@@ -184,8 +185,12 @@ public sealed partial class BrokerTests : IAsyncLifetime
         {
             Assert.Equal(4, (await Task.WhenAll(RunAsync(first), RunAsync(second))).Sum());
             Assert.Equal(0, (await Task.WhenAll(RunAsync(first), RunAsync(second))).Sum());
-            await VerifyQueueAsync<ReportSubmitted>("moderation", await db.Reports.Select(r => r.Id).ToArrayAsync(Ct),
-                message => message.ReportId);
+            var queue = Queue("moderation");
+            await EventuallyAsync(async () => await _channel.MessageCountAsync(queue, Ct) > 0);
+            var delivery = await _channel.BasicGetAsync(queue, true, Ct);
+            var requests = JsonSerializer.Deserialize<AssessmentsRequested>(delivery!.Body.Span)!.Requests;
+            Assert.Equal((await db.Reports.Select(r => r.Id).ToArrayAsync(Ct)).Order(), requests.Select(r => r.ReportId).Order());
+            Assert.Equal(0u, await _channel.MessageCountAsync(queue, Ct));
             await VerifyQueueAsync<UserReportThresholdReached>("accounts",
                 await db.ReportedUserCounters.Select(c => c.UserId).ToArrayAsync(Ct), message => message.UserId);
         }
@@ -292,6 +297,42 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await EventuallyAsync(() => projection.BlockedUsers.AnyAsync(b => b.UserId == id, Ct));
         // ADR 0009: a repeated threshold for a blocked user republishes the block with the original time.
         Assert.Equal(2u, await _channel.MessageCountAsync(Queue("posts"), Ct));
+    }
+
+    [Fact]
+    public async Task Contradictory_verdicts_dead_letter_the_envelope_but_commit_other_reports()
+    {
+        var reports = await StartAsync<ReportsDbContext>("reports", _reports, typeof(ApplyAssessments));
+        await using var scope = reports.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ReportsDbContext>();
+        var author = Guid.NewGuid();
+        var conflict = Guid.NewGuid();
+        var good = Guid.NewGuid();
+        foreach (var id in new[] { conflict, good })
+            db.Reports.Add(new Report
+            {
+                Id = id,
+                ReporterId = Guid.NewGuid(),
+                ReportedUserId = author,
+                PostId = Guid.NewGuid(),
+                Reason = "spam",
+                Status = ReportStatus.Pending,
+                CreatedAtUtc = DateTime.UtcNow
+            });
+        await db.SaveChangesAsync(Ct);
+
+        _moderation = TestPostgres.NewDatabase("broker_moderation");
+        var sender = await StartAsync<Moderation.Api.ModerationDbContext>("moderation", _moderation);
+        await using var source = sender.Services.CreateAsyncScope();
+        var outbox = source.ServiceProvider.GetRequiredService<IDbContextOutbox<Moderation.Api.ModerationDbContext>>();
+        var verdict = new ReportAssessed(conflict, author, "valid", "R1", "test", "fake", "1");
+        await outbox.PublishAsync(new ReportsAssessed([verdict, verdict with { Verdict = "rejected" }, verdict with { ReportId = good }]));
+        await outbox.SaveChangesAndFlushMessagesAsync(Ct);
+
+        await EventuallyAsync(async () => (await Runtime(reports).Storage.Admin.FetchCountsAsync()).DeadLetter == 1);
+        Assert.True(await db.Reports.AnyAsync(r => r.Id == conflict && r.Status == ReportStatus.Pending, Ct));
+        Assert.True(await db.Reports.AnyAsync(r => r.Id == good && r.Status == ReportStatus.Valid, Ct));
+        Assert.Equal(1, (await db.ReportedUserCounters.SingleAsync(Ct)).DistinctReporters);
     }
 
     [Fact]
@@ -492,6 +533,7 @@ public sealed partial class BrokerTests : IAsyncLifetime
         await _connection.DisposeAsync();
         await TestPostgres.DropAsync(_accounts);
         await TestPostgres.DropAsync(_reports);
+        if (_moderation is not null) await TestPostgres.DropAsync(_moderation);
         _deadline.Dispose();
     }
 }

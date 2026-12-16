@@ -2,7 +2,20 @@ x-service: &service
   stop_grace_period: 40s
   restart: on-failure
 
+x-api-environment: &api-environment
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  RabbitMq__Host: rabbitmq
+  RabbitMq__User: forum
+  RabbitMq__Password: forum-local-dev
+
+x-api-dependencies: &api-dependencies
+  rabbitmq:
+    condition: service_healthy
+  pgbouncer:
+    condition: service_healthy
+
 x-migration: &migration
+  pull_policy: never
   command: ["migrate"]
   restart: "no"
   depends_on:
@@ -78,9 +91,8 @@ services:
   accounts-migrate:
     <<: *migration
     image: &accounts-image flagwise-accounts:local
-    pull_policy: never
     environment:
-      ConnectionStrings__Db: &accounts-db Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev
+      ConnectionStrings__Db: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev
 
   accounts:
     <<: *service
@@ -90,28 +102,21 @@ services:
       args:
         SERVICE: Accounts
     depends_on:
+      <<: *api-dependencies
       accounts-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
+      <<: *api-environment
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=accounts;Username=accounts;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=accounts-ef
       ConnectionStrings__Durability: Host=postgres;Database=accounts;Username=accounts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=accounts-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
-      RabbitMq__User: forum
-      RabbitMq__Password: forum-local-dev
     ports:
       - "127.0.0.1:5101:8080"
 
   posts-migrate:
     <<: *migration
     image: &posts-image flagwise-posts:local
-    pull_policy: never
     environment:
-      ConnectionStrings__Db: &posts-db Host=postgres;Database=posts;Username=posts;Password=forum-local-dev
+      ConnectionStrings__Db: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev
 
   posts:
     <<: *service
@@ -121,28 +126,21 @@ services:
       args:
         SERVICE: Posts
     depends_on:
+      <<: *api-dependencies
       posts-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
+      <<: *api-environment
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=posts;Username=posts;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=posts-ef
       ConnectionStrings__Durability: Host=postgres;Database=posts;Username=posts;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=posts-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
-      RabbitMq__User: forum
-      RabbitMq__Password: forum-local-dev
     ports:
       - "127.0.0.1:5102:8080"
 
   reports-migrate:
     <<: *migration
     image: &reports-image flagwise-reports:local
-    pull_policy: never
     environment:
-      ConnectionStrings__Db: &reports-db Host=postgres;Database=reports;Username=reports;Password=forum-local-dev
+      ConnectionStrings__Db: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev
 
   reports:
     <<: *service
@@ -152,19 +150,13 @@ services:
       args:
         SERVICE: Reports
     depends_on:
+      <<: *api-dependencies
       reports-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
+      <<: *api-environment
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=reports;Username=reports;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=reports-ef
       ConnectionStrings__Durability: Host=postgres;Database=reports;Username=reports;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=reports-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
-      RabbitMq__User: forum
-      RabbitMq__Password: forum-local-dev
       Reporting__BlockThreshold: "5"
       Reporting__RequireModeration: "true"
     ports:
@@ -173,9 +165,8 @@ services:
   moderation-migrate:
     <<: *migration
     image: &moderation-image flagwise-moderation:local
-    pull_policy: never
     environment:
-      ConnectionStrings__Db: &moderation-db Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev
+      ConnectionStrings__Db: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev
 
   moderation:
     <<: *service
@@ -185,19 +176,13 @@ services:
       args:
         SERVICE: Moderation
     depends_on:
+      <<: *api-dependencies
       moderation-migrate:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      pgbouncer:
-        condition: service_healthy
     environment:
+      <<: *api-environment
       ConnectionStrings__Db: Host=pgbouncer;Port=6432;Database=moderation;Username=moderation;Password=forum-local-dev;No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=moderation-ef
       ConnectionStrings__Durability: Host=postgres;Database=moderation;Username=moderation;Password=forum-local-dev;No Reset On Close=true;Maximum Pool Size=10;Application Name=moderation-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: rabbitmq
-      RabbitMq__User: forum
-      RabbitMq__Password: forum-local-dev
       Moderation__Model__BaseUrl: ${MODERATION_BASE_URL:-}
       Moderation__Model__Model: ${MODERATION_MODEL:-}
       Moderation__Model__ApiKey: ${MODERATION_API_KEY:-}

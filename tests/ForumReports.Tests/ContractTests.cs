@@ -7,6 +7,17 @@ namespace ForumReports.Tests;
 public class ContractTests
 {
     [Fact]
+    public void Assessment_requests_carry_only_the_binding_and_optional_trace()
+    {
+        var request = new AssessmentRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var batch = new AssessmentsRequested([request, request with { TraceParent = "trace" }]);
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(batch);
+        var items = json.GetProperty("Requests");
+        Assert.Equal(["PostId", "ReportId", "ReportedUserId"], items[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal("trace", items[1].GetProperty("TraceParent").GetString());
+    }
+
+    [Fact]
     public async Task Topology_manifest_matches_every_actual_service_subscription()
     {
         await using var forum = new ForumSystem();

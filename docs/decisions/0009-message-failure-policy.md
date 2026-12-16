@@ -1,4 +1,4 @@
-# ADR 0009 · Retry handler failures by kind
+# ADR 0009 Â· Retry handler failures by kind
 
 **Accepted.** Wolverine retries a failed handler according to why it failed, not with one schedule for every exception. A database outage or an event that has not arrived yet no longer sends a message to dead-letter storage within a second.
 
@@ -8,7 +8,7 @@ All handler failures used to share one policy: retries after 100 ms and 500 ms, 
 
 - A PostgreSQL failover, a PgBouncer restart or a full connection pool lasts longer than that. Every message in flight was dead-lettered and waited for manual replay.
 - The [reconciler](../../src/Services/Reports/Reports.Api/Features/ReconcileReports/ReportReconciler.cs) re-announces only pending reports and unanswered thresholds. A lost `UserCreated`, `PostCreated` or block event left a projection permanently stale.
-- Posts and Reports publish independently. Moderation can receive `ReportSubmitted` before the `PostCreated` it depends on. That ordinary race was handled as a failure.
+- Posts and Reports publish independently. Moderation can receive an assessment request before the `PostCreated` it depends on. That ordinary race was handled as a failure.
 
 ## Decision
 
@@ -31,9 +31,15 @@ All handler failures used to share one policy: retries after 100 ms and 500 ms, 
 Moderation handles submissions, Reports verdicts, and Accounts threshold requests in batches, one transaction each. One message must not decide the fate of the others:
 
 - **Rejected** messages are left out of the transaction. After it commits, only they go to dead-letter storage (`ApplyItemException.DeadLetterAndAckOthers`).
-- **`ReportsSubmitted`** and **`ReportsAssessed`** carry up to 100 items. If one is rejected, the others in it are applied and the whole message goes to dead-letter storage. Replaying it is safe because registration and verdicts are idempotent.
+- **`AssessmentsRequested`** and **`ReportsAssessed`** carry up to 100 items. If one is rejected, the others in it are applied and the whole message goes to dead-letter storage. Replaying it is safe because registration and verdicts are idempotent.
 - **Projection not ready** reports move to the durable local message `AssessReportLater` in the same transaction. Each then retries alone on the schedule above.
 - **Transient** and **unknown** failures roll back and retry the whole batch. Handlers are idempotent, so repeating it is safe.
+
+### Contradictory items
+
+Group moderated requests by report ID before registration. All copies must agree on post and author. A different trace on a retry is harmless. Group recognized verdicts by report ID before applying them. Different verdicts or assessment metadata in one group poison all envelopes carrying that conflict, regardless of item order. Other IDs still commit.
+
+Across batches, the conditional PostgreSQL update decides which assessment leaves pending. A second query only for skipped IDs compares the stored result after any concurrent winner commits. Exact replays succeed. Missing reports, wrong authors and inconsistent final assessments go to dead-letter storage. A replay cannot overwrite the committed result.
 
 ### Why a union
 
@@ -53,5 +59,4 @@ A Wolverine saga runs under the same failure rules. A saga handler that fails, o
 
 - A message can now wait about 45 minutes before it is dead-lettered. Watch inbox age as well as dead letters.
 - If PostgreSQL itself is down, a scheduled retry cannot be stored either. The envelope then stays in the durable inbox for recovery. Rehearse this in a staging recovery drill.
-- Dead letters still need manual replay. Projections other than reports and thresholds still have no automatic repair. Replay tooling and a dead-letter alert are follow-ups.
-- Accounts republishes the block when Reports repeats an unanswered threshold. This repairs a block lost by Reports, and Posts with it. A block lost only by Posts is not repaired, because Reports stops asking once it knows the block; replay the dead letter.
+- Dead letters still need manual replay. See [message recovery](../operations.md#message-batches) for the limits of automatic repair and [FW-08](../improvement-plan.md#sprint-2--messaging-and-recovery) for planned tooling.

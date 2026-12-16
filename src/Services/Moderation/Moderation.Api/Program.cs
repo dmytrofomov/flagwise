@@ -8,7 +8,12 @@ var connection = builder.Configuration.GetConnectionString("Db")
     ?? "Host=localhost;Database=moderation;Username=moderation;Password=forum-local-dev";
 builder.Services.AddMessaging<ModerationDbContext>(builder.Configuration, connection, "moderation",
     typeof(RememberPost), typeof(AssessReports));
-builder.Services.Configure<ModelOptions>(builder.Configuration.GetSection("Moderation:Model"));
+builder.Services.AddOptions<ModelOptions>().BindConfiguration("Moderation:Model")
+    .Validate(o => o.TimeoutSeconds is > 0 and <= 4294967, "Model timeout must be a positive timer interval.")
+    .Validate(o => string.IsNullOrWhiteSpace(o.BaseUrl) ||
+        (Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out var url) && url.Scheme is "http" or "https" &&
+         !string.IsNullOrWhiteSpace(o.Model)), "Remote moderation requires an HTTP(S) base URL and model name.")
+    .ValidateOnStart();
 
 if (string.IsNullOrWhiteSpace(builder.Configuration["Moderation:Model:BaseUrl"]))
 {
@@ -22,6 +27,7 @@ else
 
 builder.Services.AddSingleton<AssessmentConfiguration>();
 builder.Services.AddOptions<WorkerOptions>().BindConfiguration("Moderation:Worker").ValidateDataAnnotations().ValidateOnStart();
+builder.Services.AddScoped<AssessmentProcessor>();
 builder.Services.AddHostedService<AssessmentWorker>();
 
 await using var app = builder.Build();

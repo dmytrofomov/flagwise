@@ -32,7 +32,7 @@ sequenceDiagram
     participant P as Posts
     C->>R: POST /reports
     R-->>C: 201 pending
-    R--)M: ReportsSubmitted
+    R--)M: AssessmentsRequested
     M--)R: ReportsAssessed
     alt Fifth distinct valid reporter
         R--)A: UserReportThresholdReached

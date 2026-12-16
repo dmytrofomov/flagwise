@@ -157,8 +157,8 @@ public class ReportingTests : IAsyncLifetime
             Assert.Equal(reporters.Order(), summary.Reports.Select(r => r.ReporterId).Order());
         }
         await _forum.WaitUntilQuietAsync();
-        Assert.Equal(36, _forum.Published<ReportSubmitted>().DistinctBy(r => r.ReportId).Count());
-        Assert.Equal(36, _forum.Published<ReportSubmitted>().Count());
+        Assert.Equal(36, await _forum.WithReportsDbAsync(db => db.Reports.CountAsync()));
+        Assert.Empty(_forum.Published<AssessmentsRequested>());
         Assert.Equal(3, _forum.Published<UserReportThresholdReached>().Count());
     }
 

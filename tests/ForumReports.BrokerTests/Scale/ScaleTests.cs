@@ -91,7 +91,7 @@ public class ScaleTests
             await posts.BlockedAuthors.AnyAsync(b => b.UserId == author, ct) &&
             await reports.BlockedUsers.AnyAsync(b => b.UserId == author, ct), ct);
         Assert.Equal(8, cluster.Calls);
-        Assert.Equal(6, await HandledAsync<ReportsSubmitted>(moderation, ct));
+        Assert.Equal(6, await HandledAsync<AssessmentsRequested>(moderation, ct));
 
         var rows = await reports.Reports.AsNoTracking().OrderByDescending(r => r.CreatedAtUtc).ToArrayAsync(ct);
         Assert.Equal(reporters.Order(), rows.Select(r => r.ReporterId).Order());
@@ -102,11 +102,11 @@ public class ScaleTests
         Assert.NotNull(blockedAt);
 
         // New envelope IDs, reverse submission order, after verdicts and block have propagated.
-        await ReplayAsync<ReportsDbContext>(cluster, "Reports", rows.Select(r => (object)new ReportSubmitted(
-            r.Id, r.ReporterId, author, r.PostId, r.Reason, true)), ct);
+        await ReplayAsync<ReportsDbContext>(cluster, "Reports", rows.Select(r => (object)new AssessmentsRequested(
+            [new(r.Id, author, r.PostId)])), ct);
         await ReplayAsync<AccountsDbContext>(cluster, "Accounts", [new UserCreated(author)], ct);
         await UntilAsync("late submissions and identity replay handled", async () =>
-            await HandledAsync<ReportSubmitted>(moderation, ct) == 6 &&
+            await HandledAsync<AssessmentsRequested>(moderation, ct) == 12 &&
             // One message per assessed post, then at least one for the replayed reports.
             await HandledAsync<ReportsAssessed>(reports, ct) >= 7 &&
             await HandledAsync<UserCreated>(reports, ct) == 8 &&

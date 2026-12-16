@@ -38,6 +38,10 @@ The test waits for the real 75-second lease after killing one Moderation process
 
 To send EF traffic through PgBouncer as staging does ([ADR 0008](docs/decisions/0008-connection-pooling.md)), start it with `docker compose up -d pgbouncer` and set `Postgres__PooledConnectionString` to `Host=127.0.0.1;Port=6432;Username=forum;Password=forum-local-dev`. Migrations and Wolverine storage stay on the direct connection. CI runs the scale test this way.
 
+### Connection pressure on Windows
+
+Run the service and broker suites sequentially. The tests disable PostgreSQL pooling for disposable databases. If Npgsql reports “Only one usage of each socket address” during repeated runs, check `(netstat -an -p tcp | Select-String TIME_WAIT).Count` in PowerShell. Let connections expire before retrying.
+
 ### Slow disk checkpoints on Docker Desktop
 
 If PostgreSQL logs show long checkpoints during `DROP DATABASE` and the tests time out, use a disposable PostgreSQL 18 instance backed by memory. Leave the Compose broker running. In a fresh PowerShell session, run the following and wait for `pg_isready` to report that the server accepts connections.

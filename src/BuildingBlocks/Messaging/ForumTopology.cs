@@ -10,14 +10,14 @@ public static class ForumTopology
             ["accounts"] = [typeof(UserReportThresholdReached)],
             ["posts"] = [typeof(UserCreated), typeof(UsersBlocked)],
             ["reports"] = [typeof(UserCreated), typeof(PostCreated), typeof(UsersBlocked), typeof(ReportsAssessed)],
-            ["moderation"] = [typeof(PostCreated), typeof(ReportSubmitted), typeof(ReportsSubmitted)],
+            ["moderation"] = [typeof(PostCreated), typeof(AssessmentsRequested)],
         };
 
     public static Type[] PublishedBy(string service) => service switch
     {
         "accounts" => [typeof(UserCreated), typeof(UsersBlocked)],
         "posts" => [typeof(PostCreated)],
-        "reports" => [typeof(ReportsSubmitted), typeof(ReportSubmitted), typeof(UserReportThresholdReached)],
+        "reports" => [typeof(AssessmentsRequested), typeof(UserReportThresholdReached)],
         "moderation" => [typeof(ReportsAssessed)],
         _ => throw new ArgumentOutOfRangeException(nameof(service))
     };

@@ -13,109 +13,45 @@ x-service: &service
       max-size: "10m"
       max-file: "3"
 
-# Fuller batches: at staging's rates 20 ms, the default, closes most of them with one or two messages.
-x-batch-wait: &batch-wait "150"
-
 x-migration: &migration
   command: ["migrate"]
   restart: "no"
 
 services:
-  accounts-migrate:
+%{ for name, port in api_ports ~}
+  ${name}-migrate:
     <<: *migration
-    image: &accounts-image ${registry}/accounts@${image_digests.accounts}
+    image: &${name}-image ${registry}/${name}@${image_digests[name]}
     environment:
-      ConnectionStrings__Db: &accounts-db Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD}
+      ConnectionStrings__Db: Host=${data_host};Port=5432;Database=${name};Username=${name};Password=$${${upper(name)}_DB_PASSWORD}
 
-  accounts:
+  ${name}:
     <<: *service
-    image: *accounts-image
+    image: *${name}-image
     depends_on:
-      accounts-migrate:
+      ${name}-migrate:
         condition: service_completed_successfully
     environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=accounts-ef
-      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=accounts;Username=accounts;Password=$${ACCOUNTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=10;Application Name=accounts-durability
+      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=${name};Username=${name};Password=$${${upper(name)}_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=${name}-ef
+      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=${name};Username=${name};Password=$${${upper(name)}_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=10;Application Name=${name}-durability
       OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       RabbitMq__Host: ${broker_host}
       RabbitMq__User: forum
       RabbitMq__Password: $${RABBITMQ_PASSWORD}
-      Messaging__Batch__WaitMilliseconds: *batch-wait
-    ports:
-      - "5101:8080"
-
-  posts-migrate:
-    <<: *migration
-    image: &posts-image ${registry}/posts@${image_digests.posts}
-    environment:
-      ConnectionStrings__Db: &posts-db Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD}
-
-  posts:
-    <<: *service
-    image: *posts-image
-    depends_on:
-      posts-migrate:
-        condition: service_completed_successfully
-    environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=posts-ef
-      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=posts;Username=posts;Password=$${POSTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=10;Application Name=posts-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${broker_host}
-      RabbitMq__User: forum
-      RabbitMq__Password: $${RABBITMQ_PASSWORD}
-      Messaging__Batch__WaitMilliseconds: *batch-wait
-    ports:
-      - "5102:8080"
-
-  reports-migrate:
-    <<: *migration
-    image: &reports-image ${registry}/reports@${image_digests.reports}
-    environment:
-      ConnectionStrings__Db: &reports-db Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD}
-
-  reports:
-    <<: *service
-    image: *reports-image
-    depends_on:
-      reports-migrate:
-        condition: service_completed_successfully
-    environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=reports-ef
-      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=reports;Username=reports;Password=$${REPORTS_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=10;Application Name=reports-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${broker_host}
-      RabbitMq__User: forum
-      RabbitMq__Password: $${RABBITMQ_PASSWORD}
-      Messaging__Batch__WaitMilliseconds: *batch-wait
+      # Longer waits fill staging batches across replicas.
+      Messaging__Batch__WaitMilliseconds: "150"
+%{ if name == "reports" ~}
       Reporting__BlockThreshold: "5"
       Reporting__RequireModeration: "true"
-    ports:
-      - "5103:8080"
-
-  moderation-migrate:
-    <<: *migration
-    image: &moderation-image ${registry}/moderation@${image_digests.moderation}
-    environment:
-      ConnectionStrings__Db: &moderation-db Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD}
-
-  moderation:
-    <<: *service
-    image: *moderation-image
-    depends_on:
-      moderation-migrate:
-        condition: service_completed_successfully
-    environment:
-      ConnectionStrings__Db: Host=${data_host};Port=6432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Application Name=moderation-ef
-      ConnectionStrings__Durability: Host=${data_host};Port=5432;Database=moderation;Username=moderation;Password=$${MODERATION_DB_PASSWORD};No Reset On Close=true;Maximum Pool Size=10;Application Name=moderation-durability
-      OTEL_EXPORTER_OTLP_ENDPOINT: $${OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RabbitMq__Host: ${broker_host}
-      RabbitMq__User: forum
-      RabbitMq__Password: $${RABBITMQ_PASSWORD}
-      Messaging__Batch__WaitMilliseconds: *batch-wait
+%{ endif ~}
+%{ if name == "moderation" ~}
       Moderation__Worker__Concurrency: "8"
       Moderation__Model__BaseUrl: ${jsonencode(moderation_base_url)}
       Moderation__Model__Model: ${jsonencode(moderation_model)}
       Moderation__Model__ApiKey: $${MODERATION_API_KEY}
       Moderation__Model__TimeoutSeconds: "${moderation_timeout_seconds}"
+%{ endif ~}
     ports:
-      - "5104:8080"
+      - "${port}:8080"
+
+%{ endfor ~}

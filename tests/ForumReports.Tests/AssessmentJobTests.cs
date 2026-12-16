@@ -103,7 +103,7 @@ public class AssessmentJobTests
             .ExecuteUpdateAsync(s => s.SetProperty(j => j.AvailableAtUtc, expired))));
         await ForumSystem.EventuallyAsync(async () => (await forum.GetReportSummaryAsync(users[0])).DistinctReporters == 1);
         Assert.Single(forum.Published<ReportAssessed>());
-        Assert.Single(forum.Published<ReportSubmitted>());
+        Assert.Single(forum.Published<AssessmentRequest>());
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class AssessmentJobTests
         Assert.Contains("failure", outcomes);
         Assert.Contains("success", outcomes);
         Assert.Equal(2, assessor.Calls);
-        Assert.Single(forum.Published<ReportSubmitted>());
+        Assert.Single(forum.Published<AssessmentRequest>());
         Assert.Single(forum.Published<ReportAssessed>());
         Assert.Equal(0, await forum.WithModerationDbAsync(db => db.Jobs.CountAsync()));
     }
