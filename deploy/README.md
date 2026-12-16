@@ -4,7 +4,7 @@ The [Helm chart](chart) runs the four services and PgBouncer. PostgreSQL and Rab
 
 ## Run it locally
 
-Install Docker, PowerShell 7, kubectl, [kind](https://kind.sigs.k8s.io/) 0.33 and [Helm](https://helm.sh/). The cluster has three workers that stand in for three zones and needs about 7 GB of memory.
+Install Docker, PowerShell 7, kubectl, [kind](https://kind.sigs.k8s.io/) 0.33 and [Helm](https://helm.sh/). The cluster has three workers that stand in for three zones and needs about 8 GB of memory. Besides the services it runs three [PostgreSQL](kind/postgres.yaml) instances, managed by [CloudNativePG](https://cloudnative-pg.io/), and three [RabbitMQ](kind/rabbitmq.yaml) nodes.
 
 ```powershell
 pwsh -File ./deploy/kind/up.ps1
@@ -28,13 +28,17 @@ The [test](../tests/kubernetes/resilience.py) registers users at a steady rate w
 | Disruption | Failed requests allowed |
 | --- | --- |
 | Rolling restart of all services and PgBouncer | 0 |
-| Every pod evicted from one node, including a RabbitMQ node | 0 |
+| Every pod evicted from a node with a PostgreSQL replica and a RabbitMQ node | 0 |
 | One Accounts pod killed without a grace period | 10, those in flight |
 | `SIGKILL` for each of the three RabbitMQ nodes in turn | 0 |
+| Every pod evicted from the node with the PostgreSQL primary | Any, for at most 30 s |
+| PostgreSQL primary killed and its pod removed | Any, for at most 30 s |
 
-It also checks that Reports reaches PgBouncer but cannot reach Accounts. It does not stop PostgreSQL, which has one pod here, or two RabbitMQ nodes at once, which would stop the queues.
+While PostgreSQL changes its primary, writes fail because there is nowhere to store them. Locally this took 4 to 7 seconds for an eviction and about 17 seconds after a kill.
 
-A cluster created before RabbitMQ had three nodes cannot be updated in place. Delete it and run `up.ps1` again.
+It also checks that Reports reaches PgBouncer but cannot reach Accounts. It does not cut the network, stop a whole machine or lose two PostgreSQL or RabbitMQ nodes at once. Losing two would stop writes.
+
+A cluster created before PostgreSQL and RabbitMQ had three nodes cannot be updated in place. Delete it and run `up.ps1` again.
 
 ## Use the chart elsewhere
 

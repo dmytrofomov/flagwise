@@ -47,6 +47,9 @@ class Traffic:
 
     def __init__(self):
         self.accepted, self.failed = [], []
+        self.longest_pause = 0.0
+        self._last = time.monotonic()
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads = [threading.Thread(target=self._run) for _ in range(4)]
 
@@ -54,6 +57,10 @@ class Traffic:
         while not self._stop.is_set():
             status, body = post(f"{ACCOUNTS}/users", {"userName": f"k8s-{uuid.uuid4().hex}"})
             if status == 201:
+                with self._lock:
+                    now = time.monotonic()
+                    self.longest_pause = max(self.longest_pause, now - self._last)
+                    self._last = now
                 self.accepted.append(body["id"])
             else:
                 self.failed.append(status)
@@ -140,17 +147,44 @@ def wait_broker():
     raise AssertionError(f"Queues did not return to three copies: {queues}")
 
 
-def drain_node():
-    """Evicts every pod, including a RabbitMQ node, from a worker that does not run PostgreSQL."""
-    data = json.loads(kubectl("get", "pod", "postgres-0", "-o", "json").stdout)["spec"]["nodeName"]
-    node = next(n for n in ("flagwise-worker", "flagwise-worker2", "flagwise-worker3") if n != data)
+def primary():
+    return json.loads(kubectl("get", "cluster", "postgres", "-o", "json").stdout)["status"]["currentPrimary"]
+
+
+def node_of(pod):
+    return json.loads(kubectl("get", "pod", pod, "-o", "json").stdout)["spec"]["nodeName"]
+
+
+def wait_database():
+    """One primary and two streaming replicas."""
+    kubectl("wait", "cluster/postgres", "--for", "jsonpath={.status.readyInstances}=3", "--timeout=300s")
+    kubectl("wait", "cluster/postgres", "--for", "condition=Ready", "--timeout=300s")
+
+
+def kill_primary():
+    """SIGKILL for every process of the primary. A replica must take over."""
+    old = primary()
+    # Each worker runs one instance. The pod is also removed, as if its machine had failed for good.
+    subprocess.run(["docker", "exec", node_of(old), "pkill", "-KILL", "postgres"], check=True, timeout=30)
+    kubectl("delete", "pod", old, "--grace-period=0", "--force")
+    deadline = time.monotonic() + 120
+    while primary() == old:
+        if time.monotonic() > deadline:
+            raise AssertionError("No replica became the primary")
+        time.sleep(1)
+    wait_database()
+    wait_ready()
+
+
+def drain_node(node):
+    """Evicts every pod from a worker, including its PostgreSQL and RabbitMQ nodes."""
     try:
-        kubectl("drain", node, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=240s",
-                "--pod-selector=app!=postgres")
+        kubectl("drain", node, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=240s")
         wait_ready()
     finally:
         kubectl("uncordon", node)
     wait_broker()
+    wait_database()
 
 
 def kill_broker_nodes():
@@ -191,25 +225,33 @@ def kill_pod():
     wait_ready()
 
 
-def run(name, disrupt, max_failed):
+def run(name, disrupt, max_failed=None, max_pause=5):
+    """A failover makes requests fail until the new primary is ready, so there the pause is the limit."""
     started = time.monotonic()
     with Traffic() as traffic:
         disrupt()
     check_delivery(traffic.accepted)
     check_queues_empty()
     print(f"{name}: {len(traffic.accepted)} accepted, all delivered, {len(traffic.failed)} failed "
-          f"{sorted(set(traffic.failed))}, {time.monotonic() - started:.0f} s", flush=True)
-    if len(traffic.failed) > max_failed:
+          f"{sorted(set(traffic.failed))}, longest pause {traffic.longest_pause:.1f} s, {time.monotonic() - started:.0f} s", flush=True)
+    if max_failed is not None and len(traffic.failed) > max_failed:
         raise AssertionError(f"{name}: at most {max_failed} failed requests allowed")
+    if traffic.longest_pause > max_pause:
+        raise AssertionError(f"{name}: at most {max_pause} s without an accepted request allowed")
 
 
 if __name__ == "__main__":
     wait_ready()
     wait_broker()
+    wait_database()
     check_isolation()
     print("network isolation: Reports reaches PgBouncer and cannot reach Accounts", flush=True)
     run("rolling restart of everything", rolling_restart, 0)
-    run("node drain", drain_node, 0)
+    primary_node = node_of(primary())
+    replica_node = next(n for n in ("flagwise-worker", "flagwise-worker2", "flagwise-worker3") if n != primary_node)
+    run("node with a replica drained", lambda: drain_node(replica_node), 0)
     run("killed pod", kill_pod, 10)
     run("every RabbitMQ node killed in turn", kill_broker_nodes, 0)
+    run("node with the PostgreSQL primary drained", lambda: drain_node(node_of(primary())), max_pause=30)
+    run("PostgreSQL primary killed", kill_primary, max_pause=30)
     sys.exit(0)

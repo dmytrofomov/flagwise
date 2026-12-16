@@ -8,6 +8,8 @@ Set-StrictMode -Version Latest
 $root = (Resolve-Path "$PSScriptRoot/../..").Path
 $nodeImage = 'kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed'
 $metricsServer = 'https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.1/components.yaml'
+$postgresOperator = 'https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml'
+$externalImages = 'rabbitmq:4-management', 'ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0', 'ghcr.io/cloudnative-pg/postgresql:18.6-minimal-trixie'
 $namespace = 'flagwise'
 # Never act on whichever cluster happens to be selected.
 $kube = '--context', 'kind-flagwise'
@@ -28,10 +30,10 @@ if (!$SkipBuild) {
 # An archive for one platform: kind cannot load multi-platform images from Docker's containerd store.
 $archive = Join-Path ([IO.Path]::GetTempPath()) "flagwise-images-$PID.tar"
 try {
-    foreach ($image in 'postgres:18', 'rabbitmq:4-management') {
+    foreach ($image in $externalImages) {
         if (!(docker images --quiet $image)) { docker pull --quiet $image }
     }
-    $images = @($services | ForEach-Object { "flagwise-${_}:kind" }) + 'flagwise-pgbouncer:kind', 'postgres:18', 'rabbitmq:4-management'
+    $images = @($services | ForEach-Object { "flagwise-${_}:kind" }) + 'flagwise-pgbouncer:kind' + $externalImages
     docker save --platform linux/amd64 --output $archive @images
     kind load image-archive $archive --name flagwise
 }
@@ -44,6 +46,14 @@ if (!(kubectl @kube -n kube-system get deployment metrics-server --ignore-not-fo
         --patch '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 }
 
+# The PostgreSQL operator. Two replicas, so that losing one node cannot take both the primary and its only supervisor.
+if (!(kubectl @kube -n cnpg-system get deployment cnpg-controller-manager --ignore-not-found -o name)) {
+    kubectl @kube apply --server-side -f $postgresOperator
+    kubectl @kube -n cnpg-system patch deployment cnpg-controller-manager --type json `
+        --patch '[{"op":"replace","path":"/spec/replicas","value":2},{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+}
+kubectl @kube -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout 180s
+
 function Set-Object([string[]]$Create) {
     kubectl @kube -n $namespace create @Create --dry-run=client -o yaml | kubectl @kube apply -f -
 }
@@ -54,17 +64,16 @@ kubectl @kube label namespace $namespace pod-security.kubernetes.io/enforce=rest
 
 # Throwaway passwords, the same as in docker-compose.yml.
 $password = 'forum-local-dev'
-$postgres = @('POSTGRES_USER=forum', "POSTGRES_PASSWORD=$password") + ($services | ForEach-Object { "$($_.ToUpperInvariant())_DB_PASSWORD=$password" })
-Set-Object (@('secret', 'generic', 'postgres') + ($postgres | ForEach-Object { "--from-literal=$_" }))
 Set-Object 'secret', 'generic', 'rabbitmq', '--from-literal=RABBITMQ_DEFAULT_USER=forum', "--from-literal=RABBITMQ_DEFAULT_PASS=$password"
 Set-Object 'secret', 'generic', 'rabbitmq-cookie', "--from-literal=cookie=$password"
-Set-Object 'configmap', 'postgres-init', "--from-file=$root/docker/postgres/init-databases.sh"
 foreach ($service in $services) {
+    Set-Object 'secret', 'generic', "postgres-$service", '--type=kubernetes.io/basic-auth', "--from-literal=username=$service", "--from-literal=password=$password"
     Set-Object 'secret', 'generic', "flagwise-$service", "--from-literal=db-password=$password", "--from-literal=rabbitmq-password=$password"
 }
 
-kubectl @kube -n $namespace apply -f "$PSScriptRoot/dependencies.yaml"
-kubectl @kube -n $namespace rollout status statefulset/postgres --timeout 180s
+kubectl @kube -n $namespace apply -f "$PSScriptRoot/postgres.yaml" -f "$PSScriptRoot/rabbitmq.yaml"
+kubectl @kube -n $namespace wait cluster/postgres --for condition=Ready --timeout 300s
+kubectl @kube -n $namespace wait database --all --for 'jsonpath={.status.applied}=true' --timeout 120s
 kubectl @kube -n $namespace rollout status statefulset/rabbitmq --timeout 300s
 
 # The tag never changes locally, so the image ID tells Kubernetes that a service has new code.

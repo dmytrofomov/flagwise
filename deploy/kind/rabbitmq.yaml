@@ -1,46 +1,4 @@
-# PostgreSQL and RabbitMQ for the local cluster only. RabbitMQ has three nodes; PostgreSQL has one and is
-# not highly available. up.ps1 creates the Secrets and the init ConfigMap.
-apiVersion: v1
-kind: Service
-metadata: { name: postgres }
-spec:
-  selector: { app: postgres }
-  ports: [{ port: 5432 }]
----
-apiVersion: apps/v1
-kind: StatefulSet
-metadata: { name: postgres }
-spec:
-  serviceName: postgres
-  selector: { matchLabels: { app: postgres } }
-  template:
-    metadata: { labels: { app: postgres } }
-    spec:
-      automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 60
-      securityContext: { runAsNonRoot: true, runAsUser: 999, runAsGroup: 999, fsGroup: 999, seccompProfile: { type: RuntimeDefault } }
-      containers:
-        - name: postgres
-          image: postgres:18
-          imagePullPolicy: IfNotPresent
-          args: ["-c", "max_connections=320"]
-          envFrom: [{ secretRef: { name: postgres } }]
-          ports: [{ containerPort: 5432 }]
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
-          readinessProbe:
-            exec: { command: ["pg_isready", "-h", "127.0.0.1", "-U", "forum", "-d", "postgres"] }
-            periodSeconds: 5
-            timeoutSeconds: 5
-          resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { memory: 1Gi } }
-          volumeMounts:
-            - { name: data, mountPath: /var/lib/postgresql }
-            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
-      volumes:
-        - { name: init, configMap: { name: postgres-init } }
-  volumeClaimTemplates:
-    - metadata: { name: data }
-      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 2Gi } } }
----
+# RabbitMQ for the local cluster: three nodes in three zones. up.ps1 creates its Secrets.
 # Clients connect here and reach any ready node.
 apiVersion: v1
 kind: Service

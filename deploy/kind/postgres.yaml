@@ -1,0 +1,76 @@
+# PostgreSQL for the local cluster: one primary and two replicas, managed by CloudNativePG.
+# up.ps1 installs the operator and creates one Secret per role.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: { name: postgres }
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.6-minimal-trixie
+  imagePullPolicy: IfNotPresent
+  # A failover replaces the primary at once. These limits bound a planned switchover and a pod stop.
+  switchoverDelay: 60
+  stopDelay: 90
+  primaryUpdateMethod: switchover
+  affinity:
+    topologyKey: topology.kubernetes.io/zone
+    podAntiAffinityType: required
+  postgresql:
+    # A commit waits until one replica has stored it. Without any replica, writes stop instead of risking loss.
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      # Promote only a replica that is known to hold every confirmed commit.
+      failoverQuorum: true
+    # The connection budget of ADR 0008. Replication does not count towards it.
+    parameters: { max_connections: "320", shared_buffers: 128MB }
+    # Over TLS only, and a role may open only the database of the same name.
+    pg_hba:
+      - hostssl sameuser all all scram-sha-256
+      - host all all all reject
+  bootstrap:
+    initdb:
+      database: accounts
+      owner: accounts
+      secret: { name: postgres-accounts }
+      localeCollate: C.UTF-8
+      localeCType: C.UTF-8
+  managed:
+    roles:
+      - { name: posts, login: true, passwordSecret: { name: postgres-posts } }
+      - { name: reports, login: true, passwordSecret: { name: postgres-reports } }
+      - { name: moderation, login: true, passwordSecret: { name: postgres-moderation } }
+  storage: { size: 2Gi }
+  resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { memory: 1Gi } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: posts }
+spec: { name: posts, owner: posts, cluster: { name: postgres } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: reports }
+spec: { name: reports, owner: reports, cluster: { name: postgres } }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: { name: moderation }
+spec: { name: moderation, owner: moderation, cluster: { name: postgres } }
+---
+# Only the services, PgBouncer, the migrations, the other instances and the operator may connect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: postgres }
+spec:
+  podSelector: { matchLabels: { cnpg.io/cluster: postgres } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/part-of: flagwise } }
+        - podSelector: { matchLabels: { cnpg.io/cluster: postgres } }
+      ports: [{ port: 5432 }]
+    - from:
+        - podSelector: { matchLabels: { cnpg.io/cluster: postgres } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: cnpg-system } }
+      ports: [{ port: 8000 }]

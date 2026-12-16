@@ -1,8 +1,8 @@
-# Local cluster: images built by up.ps1, PostgreSQL and RabbitMQ from dependencies.yaml.
+# Local cluster: images built by up.ps1, PostgreSQL and RabbitMQ from the manifests next to this file.
 image:
   registry: flagwise-
   pullPolicy: Never
-postgres: { host: postgres }
+postgres: { host: postgres-rw } # Always the current primary.
 rabbitmq: { host: rabbitmq }
 serviceDefaults:
   resources:
@@ -21,6 +21,6 @@ service:
   nodePorts: { accounts: 30101, posts: 30102, reports: 30103, moderation: 30104 }
 networkPolicy:
   postgresPeers:
-    - podSelector: { matchLabels: { app: postgres } }
+    - podSelector: { matchLabels: { cnpg.io/cluster: postgres } }
   rabbitmqPeers:
     - podSelector: { matchLabels: { app: rabbitmq } }
