@@ -1,0 +1,17 @@
+# Three workers stand in for three zones. Ports 5201-5204 leave the Compose stack's ports free.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: flagwise
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - { containerPort: 30101, hostPort: 5201, listenAddress: 127.0.0.1 }
+      - { containerPort: 30102, hostPort: 5202, listenAddress: 127.0.0.1 }
+      - { containerPort: 30103, hostPort: 5203, listenAddress: 127.0.0.1 }
+      - { containerPort: 30104, hostPort: 5204, listenAddress: 127.0.0.1 }
+  - role: worker
+    labels: { topology.kubernetes.io/zone: local-a }
+  - role: worker
+    labels: { topology.kubernetes.io/zone: local-b }
+  - role: worker
+    labels: { topology.kubernetes.io/zone: local-c }

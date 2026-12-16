@@ -1,0 +1,26 @@
+# Local cluster: images built by up.ps1, single PostgreSQL and RabbitMQ pods from dependencies.yaml.
+image:
+  registry: flagwise-
+  pullPolicy: Never
+postgres: { host: postgres }
+rabbitmq: { host: rabbitmq }
+serviceDefaults:
+  resources:
+    requests: { cpu: 100m }
+services:
+  accounts: { image: { tag: kind } }
+  posts: { image: { tag: kind } }
+  reports: { image: { tag: kind } }
+  moderation: { image: { tag: kind } }
+pgbouncer:
+  image: { tag: kind }
+  resources:
+    requests: { cpu: 50m }
+service:
+  type: NodePort
+  nodePorts: { accounts: 30101, posts: 30102, reports: 30103, moderation: 30104 }
+networkPolicy:
+  postgresPeers:
+    - podSelector: { matchLabels: { app: postgres } }
+  rabbitmqPeers:
+    - podSelector: { matchLabels: { app: rabbitmq } }

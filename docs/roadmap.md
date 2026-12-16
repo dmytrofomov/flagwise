@@ -7,6 +7,7 @@
 - **Replica safety.** Separate migration jobs, health probes, graceful shutdown and [scaling each API 1 → 2 → 1 in CI](../CONTRIBUTING.md#multi-process-scaling) with real PostgreSQL and RabbitMQ.
 - **Reliability.** [Retries by failure kind](decisions/0009-message-failure-policy.md), [crash tests](../tests/ForumReports.BrokerTests/CrashTests.cs), lease recovery and [telemetry](operations.md#observe-delivery-and-latency) for backlog, delivery and inference.
 - **Google Cloud staging.** [Releases by image digest](../terraform/README.md#deploy) with rollback per service, [separate data and broker VMs](decisions/0010-staging-data-host.md) and [autoscaled service VMs](decisions/0011-staging-autoscaling.md).
+- **Kubernetes, locally.** A [Helm chart](../deploy/README.md) that survives restarts, a node drain and a killed pod under traffic.
 - **Capacity.** From 30 to [2300 reports per second](capacity.md) on staging.
 
 ## 1. Production readiness
@@ -16,6 +17,7 @@
 
 ## 2. Cloud operations
 
+- [ ] Run the chart on GKE across three zones after the steps in [ADR 0012](decisions/0012-kubernetes.md#before-gke), then retire the service VMs.
 - [ ] Observe scale-out from one to two service VMs at 2300 reports/s.
 - [ ] Verify reboot and rollback on private staging, and repeat the [recovery drills](operations.md#staging-recovery) there.
 - [ ] Exercise popular authors, bursts and slow inference during rolling upgrades, zone loss and database failover on a multi-zone topology.

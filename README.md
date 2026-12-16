@@ -85,7 +85,7 @@ The offline rules catch repeated links and credentials in URLs. They miss direct
 | How the services work together | [System design](docs/system-design.md), [reporting policy](docs/assumptions.md), [moderation rules](docs/forum-rules.md) |
 | Why it is built this way | [Architecture decisions](docs/decisions/README.md) |
 | How fast it is | [Capacity](docs/capacity.md), [load test](tests/load/README.md) |
-| How to run it | [Operations](docs/operations.md), [Google Cloud deployment](terraform/README.md) |
+| How to run it | [Operations](docs/operations.md), [Kubernetes](deploy/README.md), [Google Cloud deployment](terraform/README.md) |
 | How to change it | [Contributing](CONTRIBUTING.md), [roadmap](docs/roadmap.md) |
 
 Licensed under the [MIT License](LICENSE).

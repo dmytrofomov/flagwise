@@ -1,0 +1,92 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* Everything not listed is denied. No rule lets one service reach another (AGENTS.md rule 1). */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default
+  labels:
+    {{- include "flagwise.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/part-of: flagwise, app.kubernetes.io/instance: {{ .Release.Name }} }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        {{- toYaml .Values.networkPolicy.postgresPeers | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.postgres.port }} }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    {{- include "flagwise.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, flagwise/role: api }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/name: pgbouncer }
+      ports:
+        - { protocol: TCP, port: 6432 }
+    - to:
+        {{- toYaml .Values.networkPolicy.rabbitmqPeers | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.rabbitmq.port }} }
+    {{- if .Values.otlpEndpoint }}
+    - to:
+        {{- toYaml .Values.networkPolicy.otlpPeers | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.networkPolicy.otlpPort }} }
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-pgbouncer
+  labels:
+    {{- include "flagwise.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/name: pgbouncer }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, flagwise/role: api }
+      ports:
+        - { protocol: TCP, port: 6432 }
+{{- if .Values.model.baseUrl }}
+---
+# The model endpoint is a public host name, which a NetworkPolicy cannot match.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-model
+  labels:
+    {{- include "flagwise.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/name: moderation }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - { protocol: TCP, port: 443 }
+{{- end }}
+{{- end }}

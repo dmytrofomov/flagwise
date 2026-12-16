@@ -1,0 +1,176 @@
+{{- range $name, $service := .Values.services }}
+{{- $scope := dict "root" $ "name" $name }}
+{{- $replicas := ($service.replicas | default $.Values.serviceDefaults.replicas) }}
+{{- $fullName := printf "%s-%s" $.Release.Name $name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  # No replicas here: the autoscaler owns the count.
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels:
+      {{- include "flagwise.labels" $scope | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "flagwise.labels" $scope | nindent 8 }}
+        flagwise/role: api
+      {{- with $service.revision }}
+      annotations:
+        flagwise/revision: {{ . | quote }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $fullName }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # preStop, then up to 30 s for the host to drain.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        {{- include "flagwise.spread" $scope | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "flagwise.image" (dict "root" $ "name" $name "image" $service.image) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          securityContext:
+            {{- include "flagwise.containerSecurity" $ | nindent 12 }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            {{- include "flagwise.dbPassword" $scope | nindent 12 }}
+            - name: RabbitMq__Password
+              valueFrom:
+                secretKeyRef: { name: {{ $fullName }}, key: rabbitmq-password }
+            # A stopping PgBouncer waits for its clients to leave, so connections are renewed well inside its
+            # 60 s grace period. Renewal also spreads them over new PgBouncer pods.
+            - name: ConnectionStrings__Db
+              value: Host={{ $.Release.Name }}-pgbouncer;Port=6432;Database={{ $name }};Username={{ $name }};Password=$(DB_PASSWORD);No Reset On Close=true;Max Auto Prepare=100;Auto Prepare Min Usages=2;Maximum Pool Size=50;Connection Lifetime=30;Application Name={{ $name }}-ef
+            - name: ConnectionStrings__Durability
+              value: {{ include "flagwise.directConnection" $scope }};No Reset On Close=true;Maximum Pool Size=10;Application Name={{ $name }}-durability
+            - name: RabbitMq__Host
+              value: {{ $.Values.rabbitmq.host | quote }}
+            - name: RabbitMq__Port
+              value: {{ $.Values.rabbitmq.port | quote }}
+            - name: RabbitMq__User
+              value: {{ $.Values.rabbitmq.user | quote }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ $.Values.otlpEndpoint | quote }}
+            - name: Messaging__Batch__WaitMilliseconds
+              value: {{ $.Values.batchWaitMilliseconds | quote }}
+            {{- range $key, $value := $service.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- if and (eq $name "moderation") $.Values.model.baseUrl }}
+            - name: Moderation__Model__BaseUrl
+              value: {{ $.Values.model.baseUrl | quote }}
+            - name: Moderation__Model__Model
+              value: {{ $.Values.model.name | quote }}
+            - name: Moderation__Model__TimeoutSeconds
+              value: {{ $.Values.model.timeoutSeconds | quote }}
+            - name: Moderation__Model__ApiKey
+              valueFrom:
+                secretKeyRef: { name: {{ $fullName }}, key: model-api-key, optional: true }
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /health/startup, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            # Does not test PostgreSQL or RabbitMQ: a restart cannot repair them.
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          lifecycle:
+            preStop:
+              # Lets the network drop this pod before it starts refusing requests.
+              sleep: { seconds: 5 }
+          resources:
+            {{- toYaml ($service.resources | default $.Values.serviceDefaults.resources) | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  type: {{ $.Values.service.type }}
+  selector:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      {{- with index $.Values.service.nodePorts $name }}
+      nodePort: {{ . }}
+      {{- end }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $fullName }} }
+  minReplicas: {{ $replicas.min }}
+  maxReplicas: {{ $replicas.max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $.Values.serviceDefaults.targetCpuPercent }} }
+  behavior:
+    scaleDown:
+      # A pause between bursts should not drop capacity.
+      stabilizationWindowSeconds: 300
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "flagwise.labels" $scope | nindent 6 }}
+{{- end }}

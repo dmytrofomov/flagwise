@@ -1,0 +1,6 @@
+apiVersion: v2
+name: flagwise
+description: The four Flagwise services and PgBouncer. PostgreSQL and RabbitMQ run outside the chart.
+type: application
+version: 0.1.0
+kubeVersion: ">=1.34.0-0"

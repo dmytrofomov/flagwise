@@ -1,0 +1,17 @@
+{{- /* Fails the render instead of the database. Each API pod can open ten durability connections and one
+advisory lock, and a rollout adds one pod per service. PgBouncer replaces its pods without a surge. */}}
+{{- $total := add (mul .Values.pgbouncer.replicas .Values.pgbouncer.poolSize (len .Values.services)) .Values.postgres.reservedConnections }}
+{{- range $name, $service := .Values.services }}
+{{- $replicas := ($service.replicas | default $.Values.serviceDefaults.replicas) }}
+{{- if gt (int $replicas.min) (int $replicas.max) }}{{ fail (printf "%s: replicas.min exceeds replicas.max" $name) }}{{ end }}
+{{- $total = add $total (mul (add $replicas.max 1) 11) }}
+{{- end }}
+{{- if gt (int $total) (int .Values.postgres.maxConnections) }}
+{{- fail (printf "PostgreSQL connection budget exceeded: up to %d of %d (ADR 0008)" (int $total) (int .Values.postgres.maxConnections)) }}
+{{- end }}
+{{- $_ := required "Set postgres.host" .Values.postgres.host }}
+{{- $_ := required "Set rabbitmq.host" .Values.rabbitmq.host }}
+{{- if .Values.networkPolicy.enabled }}
+{{- if not (and .Values.networkPolicy.postgresPeers .Values.networkPolicy.rabbitmqPeers) }}{{ fail "Set networkPolicy.postgresPeers and rabbitmqPeers, or disable the policies" }}{{ end }}
+{{- if and .Values.otlpEndpoint (not .Values.networkPolicy.otlpPeers) }}{{ fail "Set networkPolicy.otlpPeers for the OTLP collector" }}{{ end }}
+{{- end }}

@@ -1,0 +1,50 @@
+{{- /* Runs before new pods start. A failed migration stops the release and leaves the old pods serving. */}}
+{{- range $name, $service := .Values.services }}
+{{- $scope := dict "root" $ "name" (printf "%s-migrate" $name) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}-migrate
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "flagwise.labels" $scope | nindent 8 }}
+        flagwise/role: migration
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: {{ include "flagwise.image" (dict "root" $ "name" $name "image" $service.image) }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["migrate"]
+          securityContext:
+            {{- include "flagwise.containerSecurity" $ | nindent 12 }}
+          env:
+            {{- include "flagwise.dbPassword" (dict "root" $ "name" $name) | nindent 12 }}
+            - name: ConnectionStrings__Db
+              value: {{ include "flagwise.directConnection" (dict "root" $ "name" $name) }}
+          resources:
+            {{- toYaml $.Values.serviceDefaults.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }
+{{- end }}

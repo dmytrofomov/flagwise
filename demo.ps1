@@ -1,10 +1,12 @@
 # PowerShell 7; run after docker compose up --build -d. Fresh users make each run independent.
+# The local Kubernetes cluster listens on 5201-5204: ./demo.ps1 -PortBase 5200
+param([int]$PortBase = 5100)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$accounts = 'http://127.0.0.1:5101'
-$posts = 'http://127.0.0.1:5102'
-$reports = 'http://127.0.0.1:5103'
-$moderation = 'http://127.0.0.1:5104'
+$accounts = "http://127.0.0.1:$($PortBase + 1)"
+$posts = "http://127.0.0.1:$($PortBase + 2)"
+$reports = "http://127.0.0.1:$($PortBase + 3)"
+$moderation = "http://127.0.0.1:$($PortBase + 4)"
 # A cold host can take longer for the first writes after every API restarts at once.
 $timeoutSec = if ($env:DEMO_TIMEOUT_SEC) { [int]$env:DEMO_TIMEOUT_SEC } else { 3 }
 

@@ -57,7 +57,7 @@ Repeat both test commands above in that session. Run `docker stop flagwise-test-
 | Behavior | Reproduce the failure, add a regression test and update [policy](docs/assumptions.md) if a rule changes. |
 | Database or delivery | Inspect [transaction boundaries](docs/decisions/0003-ef-core-and-sql.md), generated SQL and affected rows. Test races on PostgreSQL and delivery changes on RabbitMQ. Include recovery and rollback steps. |
 | Moderation | Run [parser](tests/ForumReports.Tests/LlmAssessorTests.cs) and [injection](tests/ForumReports.Tests/PromptInjectionTests.cs) tests. Compare assessors on [identical inputs](docs/ai-roadmap.md). Distinguish simulated responses from live measurements. |
-| Deployment | Keep the [cloud template](terraform/app/docker-compose.gcp.yml.tftpl) aligned with Compose. Preserve local loopback bindings and private VM access. |
+| Deployment | Keep the [cloud template](terraform/app/docker-compose.gcp.yml.tftpl) and the [Helm chart](deploy/README.md) aligned with Compose. Preserve local loopback bindings and private VM access. |
 
 For AI-assisted work, provide a minimal synthetic example and the [repository constraints](AGENTS.md). Keep private discussions, user content, provider transcripts and secrets out of prompts and commits. Review generated migrations, external calls and deployment changes before execution.
 

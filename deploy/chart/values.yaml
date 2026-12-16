@@ -1,0 +1,80 @@
+# Defaults for every environment. deploy/kind/values.yaml overrides them for the local cluster.
+
+image:
+  # Prefix of every image name, for example REGION-docker.pkg.dev/PROJECT/forum-reports/
+  registry: ""
+  pullPolicy: IfNotPresent
+
+# PostgreSQL and RabbitMQ are not part of the chart.
+postgres:
+  host: ""
+  port: 5432
+  # The chart refuses to render when all replicas together could open more connections (ADR 0008).
+  maxConnections: 320
+  # Kept free for migrations, administration and the superuser.
+  reservedConnections: 30
+
+rabbitmq:
+  host: ""
+  port: 5672
+  user: forum
+
+# OTLP collector endpoint. Empty turns telemetry off.
+otlpEndpoint: ""
+
+batchWaitMilliseconds: 150
+
+# Applies to all four services; a service below can override replicas and resources.
+serviceDefaults:
+  replicas: { min: 2, max: 3 }
+  targetCpuPercent: 60
+  resources:
+    requests: { cpu: 250m, memory: 384Mi }
+    # No CPU limit: throttling would add latency while the node has idle CPU.
+    limits: { memory: 768Mi }
+
+# Each service needs a Secret named <release>-<service> with the keys db-password and
+# rabbitmq-password. Set an image digest for releases; a tag is for local builds only.
+services:
+  accounts:
+    image: { digest: "", tag: "" }
+  posts:
+    image: { digest: "", tag: "" }
+  reports:
+    image: { digest: "", tag: "" }
+    env:
+      Reporting__BlockThreshold: "5"
+      Reporting__RequireModeration: "true"
+  moderation:
+    image: { digest: "", tag: "" }
+    env:
+      Moderation__Worker__Concurrency: "8"
+
+# Optional model endpoint for Moderation. Without it the offline rules judge posts.
+# The key comes from model-api-key in the Moderation Secret.
+model:
+  baseUrl: ""
+  name: ""
+  timeoutSeconds: 15
+
+pgbouncer:
+  image: { digest: "", tag: "" }
+  replicas: 2
+  # Server connections per database on each replica.
+  poolSize: 12
+  resources:
+    requests: { cpu: 250m, memory: 64Mi }
+    limits: { memory: 256Mi }
+
+service:
+  type: ClusterIP
+  # Fixed node ports by service name, for type NodePort only.
+  nodePorts: {}
+
+networkPolicy:
+  enabled: true
+  # Where PostgreSQL, RabbitMQ and the collector live, as NetworkPolicy peers: a podSelector or an ipBlock.
+  postgresPeers: []
+  rabbitmqPeers: []
+  otlpPeers: []
+  otlpPort: 4317

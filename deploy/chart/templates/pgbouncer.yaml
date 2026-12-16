@@ -1,0 +1,101 @@
+{{- $scope := dict "root" $ "name" "pgbouncer" }}
+{{- $fullName := printf "%s-pgbouncer" .Release.Name }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  replicas: {{ .Values.pgbouncer.replicas }}
+  revisionHistoryLimit: 5
+  strategy:
+    # No surge: an extra pod would exceed the PostgreSQL connection budget.
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
+  selector:
+    matchLabels:
+      {{- include "flagwise.labels" $scope | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "flagwise.labels" $scope | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # SIGTERM lets clients leave by themselves; the services renew connections every 30 s.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 102
+        fsGroup: 102
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        {{- include "flagwise.spread" $scope | nindent 8 }}
+      containers:
+        - name: pgbouncer
+          image: {{ include "flagwise.image" (dict "root" $ "name" "pgbouncer" "image" .Values.pgbouncer.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "flagwise.containerSecurity" $ | nindent 12 }}
+          ports:
+            - { name: pgbouncer, containerPort: 6432 }
+          env:
+            - name: PGBOUNCER_USERS
+              value: {{ keys .Values.services | sortAlpha | join " " }}
+            - name: PGBOUNCER_UPSTREAM
+              value: {{ .Values.postgres.host | quote }}
+            - name: PGBOUNCER_UPSTREAM_PORT
+              value: {{ .Values.postgres.port | quote }}
+            - name: PGBOUNCER_POOL_SIZE
+              value: {{ .Values.pgbouncer.poolSize | quote }}
+            {{- range $name, $_ := .Values.services }}
+            - name: {{ upper $name }}_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ $.Release.Name }}-{{ $name }}, key: db-password }
+            {{- end }}
+          readinessProbe:
+            tcpSocket: { port: pgbouncer }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: pgbouncer }
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          resources:
+            {{- toYaml .Values.pgbouncer.resources | nindent 12 }}
+          volumeMounts:
+            - { name: run, mountPath: /run/pgbouncer }
+      volumes:
+        # Holds the generated user list, so it stays in memory.
+        - name: run
+          emptyDir: { medium: Memory, sizeLimit: 8Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  selector:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+  ports:
+    - { name: pgbouncer, port: 6432, targetPort: pgbouncer }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "flagwise.labels" $scope | nindent 4 }}
+    {{- include "flagwise.commonLabels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "flagwise.labels" $scope | nindent 6 }}

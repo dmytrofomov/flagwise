@@ -24,6 +24,7 @@ Schema changes require EF Core migrations and an upgrade test. See `docs/operati
 - [Contributing](CONTRIBUTING.md) covers test profiles. Broker tests require a real broker. Keep shared test settings, Compose and CI aligned.
 - `tools/Schema` contains design-time factories only. No service depends on it.
 - Keep `terraform/app/docker-compose.gcp.yml.tftpl` aligned with Compose. Run `terraform fmt -check -recursive terraform` and `terraform validate` in both Terraform directories.
+- Keep the [Helm chart](deploy/README.md) aligned with Compose too. Run `helm lint deploy/chart --values deploy/kind/values.yaml`.
 
 ## Rules
 
